@@ -2,7 +2,15 @@ import { formatTags } from "./task-tags";
 import { formatDuration, repeatLabel } from "./parser";
 import { STATUS_LABELS, statusFromLabel } from "./task-status";
 import { actionDate, todayIso } from "./date";
-import type { FilterOperator, Task, TaskFilter, TaskProperty } from "./types";
+import { folderDisplayLabel, folderOfPath, matchesFolderPrefix } from "./folder-scope";
+import { columnNameForSlug, normalizeColumnSlug, resolveColumnSlug, stripBoardColumnTags, taskColumnSlug } from "./boards";
+import type { BoardDefinition, FilterOperator, Task, TaskFilter, TaskProperty } from "./types";
+
+export interface FilterMatchContext {
+  sourcePath?: string;
+  boardId?: string;
+  boards?: readonly BoardDefinition[];
+}
 
 const DATE_PROPERTIES = new Set<TaskProperty>(["date", "scheduledDate", "deadline", "completed"]);
 
@@ -17,7 +25,7 @@ export function resolveDateToken(value: string, now = new Date()): string {
   return todayIso(date);
 }
 
-export const TASK_PROPERTIES: { key: TaskProperty; label: string; kind: "text" | "choice" | "date" | "time" | "number" }[] = [
+export const TASK_PROPERTIES: { key: TaskProperty; label: string; kind: "text" | "choice" | "date" | "time" | "number" | "folder" }[] = [
   { key: "title", label: "Title", kind: "text" },
   { key: "status", label: "Status", kind: "choice" },
   { key: "date", label: "Action date", kind: "date" },
@@ -29,15 +37,22 @@ export const TASK_PROPERTIES: { key: TaskProperty; label: string; kind: "text" |
   { key: "repeat", label: "Repeat", kind: "text" },
   { key: "completed", label: "Completed date", kind: "date" },
   { key: "priority", label: "Priority", kind: "choice" },
+  { key: "column", label: "Column", kind: "choice" },
   { key: "tags", label: "Tags", kind: "text" },
+  { key: "folder", label: "Folder", kind: "folder" },
   { key: "source", label: "Source note / list", kind: "choice" },
   { key: "section", label: "Heading", kind: "choice" }
 ];
 
-export function propertyValue(task: Task, property: TaskProperty): string | number | undefined {
-  if (property === "tags") return task.tags?.length ? formatTags([...task.tags].sort()) : undefined;
+export function propertyValue(task: Task, property: TaskProperty, context?: FilterMatchContext): string | number | undefined {
+  if (property === "tags") {
+    const userTags = stripBoardColumnTags(task.tags, context?.boards);
+    return userTags.length ? formatTags([...userTags].sort()) : undefined;
+  }
   if (property === "status") return STATUS_LABELS[task.status];
   if (property === "source") return task.path;
+  if (property === "folder") return folderOfPath(task.path);
+  if (property === "column") return taskColumnSlug(task, context?.boards, context?.boardId);
   if (property === "duration") return task.durationMinutes;
   if (property === "completed") return task.completedDate;
   if (property === "date") return actionDate(task);
@@ -49,12 +64,15 @@ export const NO_PRIORITY = "none";
 /** Priority filter choices: P1–P3, then tasks without one. */
 export const PRIORITY_FILTER_VALUES = ["1", "2", "3", NO_PRIORITY];
 
-export function propertyLabel(property: TaskProperty, value: string | number): string {
+export function propertyLabel(property: TaskProperty, value: string | number, context?: FilterMatchContext): string {
   if (property === "priority" && String(value).toLowerCase() === NO_PRIORITY) return "No priority";
+  if (property === "folder") return folderDisplayLabel(String(value));
+  if (property === "column") return columnNameForSlug(String(value), context?.boards, context?.boardId);
   return property === "priority" ? `P${value}` : property === "duration" ? formatDuration(Number(value)) : property === "repeat" ? repeatLabel(String(value)) : String(value);
 }
 
 export function filterOperators(kind: string): [FilterOperator, string][] {
+  if (kind === "folder") return [["is", "Is"], ["isNot", "Is not"]];
   const common: [FilterOperator, string][] = [["has", "Has a value"], ["missing", "Doesn't have a value"], ["is", "Is"], ["isNot", "Is not"]];
   if (kind === "text") common.push(["contains", "Contains"]);
   if (["date", "time", "number"].includes(kind)) common.push(["before", kind === "number" ? "Less than" : "Before"], ["after", kind === "number" ? "Greater than" : "After"], ["between", "Between (inclusive)"]);
@@ -62,20 +80,20 @@ export function filterOperators(kind: string): [FilterOperator, string][] {
 }
 
 /** AND has precedence within each OR-separated group. */
-export function matchesFilter(task: Task, filter: TaskFilter): boolean {
-  let group = matchesCondition(task, filter);
+export function matchesFilter(task: Task, filter: TaskFilter, context?: FilterMatchContext): boolean {
+  let group = matchesCondition(task, filter, context);
   let matched = false;
   for (const condition of filter.conditions ?? []) {
-    const next = matchesCondition(task, { property: filter.property, ...condition });
+    const next = matchesCondition(task, { property: filter.property, ...condition }, context);
     if (condition.join === "or") { matched ||= group; group = next; }
     else group = group && next;
   }
   return matched || group;
 }
 
-function matchesCondition(task: Task, filter: TaskFilter): boolean {
+function matchesCondition(task: Task, filter: TaskFilter, context?: FilterMatchContext): boolean {
   if (filter.property === "tags") {
-    const tags = (task.tags ?? []).map(tag => tag.toLocaleLowerCase());
+    const tags = stripBoardColumnTags(task.tags, context?.boards).map(tag => tag.toLocaleLowerCase());
     const values = filter.values.map(value => value.replace(/^#\[\[|\]\]$/g, "").trim().toLocaleLowerCase());
     if (filter.operator === "has") return tags.length > 0;
     if (filter.operator === "missing") return tags.length === 0;
@@ -86,13 +104,30 @@ function matchesCondition(task: Task, filter: TaskFilter): boolean {
     if (filter.operator === "contains") return tags.some(tag => tag.includes(values[0] ?? ""));
     return false;
   }
+  if (filter.property === "folder") {
+    if (filter.operator === "has" || filter.operator === "missing") return filter.operator === "has";
+    const matched = filter.values.some(folder => matchesFolderPrefix(task.path, folder, context?.sourcePath));
+    return filter.operator === "is" ? matched : filter.operator === "isNot" ? !matched : false;
+  }
+  if (filter.property === "column") {
+    const slug = taskColumnSlug(task, context?.boards, context?.boardId);
+    if (filter.operator === "has") return Boolean(slug);
+    if (filter.operator === "missing") return !slug;
+    if (!slug) return filter.operator === "isNot";
+    const normSlug = normalizeColumnSlug(slug);
+    const matched = filter.values.some(raw => {
+      const resolved = resolveColumnSlug(raw, context?.boards, context?.boardId) ?? normalizeColumnSlug(raw);
+      return Boolean(resolved) && resolved === normSlug;
+    });
+    return filter.operator === "is" ? matched : filter.operator === "isNot" ? !matched : false;
+  }
   if (filter.property === "status") {
     if (filter.operator === "has" || filter.operator === "missing") return filter.operator === "has";
     // "Open" (from older smart lists and queries) is any open status; "Completed" is done.
     const matches = filter.values.some(value => value.toLowerCase() === "open" ? !task.completed : statusFromLabel(value) === task.status);
     return filter.operator === "is" ? matches : filter.operator === "isNot" ? !matches : false;
   }
-  const value = propertyValue(task, filter.property);
+  const value = propertyValue(task, filter.property, context);
   const present = value !== undefined && value !== "";
   if (filter.operator === "has") return present;
   if (filter.operator === "missing") return !present;

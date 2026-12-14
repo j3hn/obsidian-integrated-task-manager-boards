@@ -1,6 +1,14 @@
 import { filterOperators, PRIORITY_FILTER_VALUES, propertyLabel, propertyValue, type TASK_PROPERTIES } from "./task-properties";
+import { columnChoices } from "./boards";
+import { folderDisplayLabel, THIS_FOLDER_TOKEN } from "./folder-scope";
 import { STATUS_LABELS, TASK_STATUSES } from "./task-status";
 import type { FilterOperator, Task, TaskFilter } from "./types";
+
+export interface FilterEditorOptions {
+  folders?: () => string[];
+  hasSourceNote?: () => boolean;
+  boardId?: () => string | undefined;
+}
 
 type Clause = { operator: FilterOperator | ""; values: string[]; join: "and" | "or" };
 const complete = (clause: Clause): boolean => Boolean(clause.operator && (
@@ -9,7 +17,7 @@ const complete = (clause: Clause): boolean => Boolean(clause.operator && (
 ));
 
 export function renderPropertyFilter(container: HTMLElement, property: typeof TASK_PROPERTIES[number], initial: TaskFilter | undefined,
-  tasks: Task[] | (() => Task[]), onChange: (filter: TaskFilter | undefined) => void): void {
+  tasks: Task[] | (() => Task[]), onChange: (filter: TaskFilter | undefined) => void, options: FilterEditorOptions = {}): void {
   const clauses: Clause[] = [{ operator: initial?.operator ?? "", values: [...initial?.values ?? []], join: "and" },
     ...(initial?.conditions ?? []).map(condition => ({ ...condition, values: [...condition.values] }))];
   const apply = (): void => {
@@ -56,16 +64,46 @@ export function renderPropertyFilter(container: HTMLElement, property: typeof TA
       const renderValues = (): void => {
         inputs.empty();
         if (!clause.operator || ["has", "missing"].includes(clause.operator)) return;
-        if (property.kind === "choice") {
+        if (property.kind === "folder") {
+          const allFolders = options.folders ? options.folders() : [...new Set((typeof tasks === "function" ? tasks() : tasks).map(task => propertyValue(task, "folder")).filter((v): v is string => typeof v === "string" && Boolean(v)))].sort((a, b) => a.localeCompare(b));
+          const choices = [
+            ...(options.hasSourceNote?.() ? [THIS_FOLDER_TOKEN] : []),
+            ...allFolders,
+            ...clause.values.filter(v => v && v !== THIS_FOLDER_TOKEN && !allFolders.includes(v))
+          ];
+          const search = inputs.createEl("input", { type: "text", cls: "tm-options-input tm-folder-search", attr: { placeholder: "Filter folders…", "aria-label": `Search ${property.label.toLowerCase()}s` } });
+          const list = inputs.createDiv({ cls: "tm-folder-choices" });
+          const renderFolders = (): void => {
+            list.empty();
+            const q = search.value.trim().toLowerCase();
+            const matched = choices.filter(value => !q || folderDisplayLabel(value).toLowerCase().includes(q) || value.toLowerCase().includes(q));
+            for (const value of matched) {
+              const label = list.createEl("label");
+              const check = label.createEl("input", { type: "checkbox" });
+              check.checked = clause.values.includes(value);
+              label.createSpan({ text: folderDisplayLabel(value) });
+              check.addEventListener("change", () => {
+                clause.values = check.checked ? [...clause.values, value] : clause.values.filter(item => item !== value);
+                changed();
+              });
+            }
+            if (!matched.length) list.createSpan({ cls: "tm-filter-hint", text: "No matching folders" });
+          };
+          search.addEventListener("input", renderFolders);
+          renderFolders();
+        } else if (property.kind === "choice") {
           // Older smart lists may hold "Open" or "Completed"; keep them listed so they can be cleared.
           const statuses = TASK_STATUSES.map(status => STATUS_LABELS[status]);
-          const choices = property.key === "priority" ? PRIORITY_FILTER_VALUES : property.key === "status" ? [...statuses, ...clause.values.filter(value => !statuses.includes(value))]
+          const boardId = options.boardId?.();
+          const choices = property.key === "priority" ? PRIORITY_FILTER_VALUES
+            : property.key === "status" ? [...statuses, ...clause.values.filter(value => !statuses.includes(value))]
+            : property.key === "column" ? [...new Set([...columnChoices(undefined, boardId).map(c => c.slug), ...clause.values])]
             : [...new Set((typeof tasks === "function" ? tasks() : tasks).map(task => propertyValue(task, property.key)).filter(value => value !== undefined && value !== "").map(String))].sort();
           for (const value of choices) {
             const label = inputs.createEl("label");
             const check = label.createEl("input", { type: "checkbox" });
             check.checked = clause.values.includes(value);
-            label.createSpan({ text: propertyLabel(property.key, value) });
+            label.createSpan({ text: propertyLabel(property.key, value, boardId ? { boardId } : undefined) });
             check.addEventListener("change", () => {
               clause.values = check.checked ? [...clause.values, value] : clause.values.filter(item => item !== value); changed();
             });

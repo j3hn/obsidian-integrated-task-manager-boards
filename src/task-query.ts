@@ -1,9 +1,12 @@
 import type { CalendarScope } from "./calendar";
 import { parseDateExpression, parseTimeExpression, todayIso } from "./date";
+import { registeredBoards, resolveColumnSlug } from "./boards";
+import { folderOfPath, isThisFolderToken, normalizeFolderPath } from "./folder-scope";
 import { durationToMinutes } from "./parser";
+import { cloneTaskFilters } from "./task-filters";
 import { TASK_PROPERTIES } from "./task-properties";
 import { STATUS_LABELS, statusFromLabel } from "./task-status";
-import type { FilterOperator, SmartList, TaskFilter, TaskGrouping, TaskProperty, TaskQuery, TaskSort } from "./types";
+import type { BoardDefinition, FilterOperator, SmartList, TaskFilter, TaskGrouping, TaskProperty, TaskQuery, TaskSort } from "./types";
 
 /** How a block lays its tasks out: rows, a board's columns (one per group), or a calendar. */
 export type TaskQueryLayout = "list" | "board" | "calendar";
@@ -24,18 +27,24 @@ export interface ParsedTaskQuery {
   /** The date whose period a calendar opens on, when not today's (an ISO date). */
   calendarAnchor?: string;
   title?: string;
-  /** The view or smart list to open for "Show all". */
-  opens?: { mode: TaskQuery["mode"]; smartListId?: string };
+  /** The view, smart list, or board to open for "Show all". */
+  opens?: { mode: TaskQuery["mode"]; smartListId?: string; boardId?: string };
+  /** Selected board id when `board:` is specified. */
+  boardId?: string;
   errors: string[];
 }
 
 export interface TaskQueryContext {
-  /** The note containing the block, for `this`. */
+  /** The note containing the block, for `this` and `this folder`. */
   sourcePath: string;
   dateFormat: string;
   smartLists: SmartList[];
+  /** Registered boards for `board:` and `column:`. */
+  boards?: BoardDefinition[];
   /** Resolve a `[[link]]` or note name to a note path. */
   resolveNote: (name: string) => string | undefined;
+  /** Resolve a folder name/path against the vault folder tree; returns `undefined` if not found. */
+  resolveFolder?: (name: string) => string | undefined;
   now?: Date;
 }
 
@@ -43,14 +52,15 @@ export const DEFAULT_QUERY_LIMIT = 50;
 const VIEWS = ["today", "upcoming", "inbox", "all", "overdue"] as const;
 const ALIASES: Record<string, TaskProperty> = {
   scheduled: "scheduledDate", "scheduled date": "scheduledDate", "scheduled time": "scheduledTime", due: "deadline", "due date": "deadline",
-  "deadline time": "deadlineTime", tag: "tags", note: "source", source: "source",
-  done: "completed", "completed date": "completed", "done date": "completed", heading: "section", "task title": "title"
+  "deadline time": "deadlineTime", tag: "tags", note: "source", source: "source", folder: "folder", path: "folder",
+  done: "completed", "completed date": "completed", "done date": "completed", heading: "section", "task title": "title",
+  column: "column", col: "column"
 };
 const CALENDAR_SCOPES: Record<string, CalendarScope> = { day: "day", "4 days": "four-day", "four days": "four-day", week: "week", month: "month" };
 // A calendar's period, before its date ("month 2026-11-01") or after it ("2026-11-01 month").
 const CALENDAR_SCOPE = [/^(day|4 days|four days|week|month)(?:\s+|$)/i, /(?:^|\s+)(day|4 days|four days|week|month)$/i];
 // `title:` names the block; filter on task titles with `task title:` (or `search:`).
-export const QUERY_KEYS = ["view", "smart list", "project", "search", "show completed", "sort", "group", "layout", "limit", "title",
+export const QUERY_KEYS = ["view", "smart list", "board", "project", "search", "show completed", "sort", "group", "layout", "limit", "title",
   ...TASK_PROPERTIES.map(property => property.key === "title" ? "task title" : property.label.toLowerCase())];
 
 function propertyFor(key: string): typeof TASK_PROPERTIES[number] | undefined {
@@ -63,15 +73,21 @@ function splitValues(text: string): string[] {
 }
 
 /** Parse one property condition, e.g. `before next friday`, `is not 3`, `has`. */
-function condition(property: typeof TASK_PROPERTIES[number], text: string, context: TaskQueryContext): TaskFilter | string {
+function condition(property: typeof TASK_PROPERTIES[number], text: string, context: TaskQueryContext, boardId?: string): TaskFilter | string {
   const value = text.trim();
   if (!value) return `Write a value after "${property.label.toLowerCase()}:", or "has" or "missing".`;
   const lower = value.toLowerCase();
   let operator: FilterOperator = "is";
   let values: string[];
   let match: RegExpExecArray | null;
-  if (/^(has|has a value|any|yes)$/.test(lower)) return { property: property.key, operator: "has", values: [] };
-  if (/^(missing|none|empty|no|no value)$/.test(lower)) return { property: property.key, operator: "missing", values: [] };
+  if (/^(has|has a value|any|yes)$/.test(lower)) {
+    if (property.kind === "folder") return `Folder doesn't support "${value}". Specify one or more folders.`;
+    return { property: property.key, operator: "has", values: [] };
+  }
+  if (/^(missing|none|empty|no|no value)$/.test(lower)) {
+    if (property.kind === "folder") return `Folder doesn't support "${value}". Specify one or more folders.`;
+    return { property: property.key, operator: "missing", values: [] };
+  }
   if ((match = /^between\s+(.+?)\s+and\s+(.+)$/i.exec(value))) { operator = "between"; values = [match[1], match[2]]; }
   else if ((match = /^(is not|isn't|not)\s+(.+)$/i.exec(value))) { operator = "isNot"; values = splitValues(match[2]); }
   else if ((match = /^(before|after|contains|is)\s+(.+)$/i.exec(value))) {
@@ -81,6 +97,10 @@ function condition(property: typeof TASK_PROPERTIES[number], text: string, conte
   if ((operator === "before" || operator === "after" || operator === "between") && !["date", "time", "number"].includes(property.kind)) {
     return `${property.label} can't be compared with "${operator}".`;
   }
+  if (operator === "contains" && property.kind === "folder") {
+    return `Folder doesn't support "contains". Use a folder path or "is not".`;
+  }
+  const boards = context.boards ?? registeredBoards();
   const converted: string[] = [];
   for (const raw of values) {
     const item = raw.replace(/^#\[\[|^\[\[|\]\]$/g, "").replace(/^#/, "").trim();
@@ -111,15 +131,33 @@ function condition(property: typeof TASK_PROPERTIES[number], text: string, conte
       const path = item.toLowerCase() === "this" ? context.sourcePath : context.resolveNote(item);
       if (!path) return `Can't find the note "${raw}".`;
       converted.push(path);
+    } else if (property.key === "folder") {
+      if (isThisFolderToken(item)) {
+        if (!context.sourcePath) return `"this folder" needs a source note.`;
+        converted.push(folderOfPath(context.sourcePath));
+      } else if (context.resolveFolder) {
+        const resolved = context.resolveFolder(item);
+        if (resolved === undefined) return `Can't find the folder "${raw}".`;
+        converted.push(resolved);
+      } else {
+        converted.push(normalizeFolderPath(item));
+      }
+    } else if (property.key === "column") {
+      const slug = resolveColumnSlug(item, boards, boardId);
+      if (!slug) return `There's no column named "${raw}".`;
+      converted.push(slug);
     } else converted.push(item);
   }
   return { property: property.key, operator, values: converted };
 }
 
 export function parseTaskQuery(source: string, context: TaskQueryContext): ParsedTaskQuery {
-  const result: ParsedTaskQuery = { query: { mode: "all", showCompleted: false, filters: [] }, sort: "date", descending: false, grouping: "none", limit: DEFAULT_QUERY_LIMIT, layout: "list", calendarScope: "week", errors: [] };
+  const result: ParsedTaskQuery = { query: { mode: "all", showCompleted: false, filters: [], sourcePath: context.sourcePath || undefined }, sort: "date", descending: false, grouping: "none", limit: DEFAULT_QUERY_LIMIT, layout: "list", calendarScope: "week", errors: [] };
   const filters = result.query.filters!;
   let explicitCompleted: boolean | undefined;
+  let explicitLayout = false;
+  let explicitGrouping = false;
+  const boards = context.boards ?? registeredBoards();
   for (const [index, rawLine] of source.split(/\r?\n/).entries()) {
     // "# note" lines and " # note" endings are comments; "#work" is a tag.
     const line = rawLine.replace(/\s+#\s.*$/, "").trim();
@@ -146,10 +184,25 @@ export function parseTaskQuery(source: string, context: TaskQueryContext): Parse
         const scope = list.scope;
         if (scope?.mode === "project") { result.query.mode = "project"; result.query.projectPath = scope.path; }
         else if (scope?.mode === "tag") { result.query.mode = "tags"; result.query.tag = scope.tag; result.query.tagPath = scope.path; }
+        else if (scope?.mode === "board") { result.query.mode = "boards"; result.query.boardId = scope.boardId; result.boardId = scope.boardId; }
         else if (scope) result.query.mode = scope.mode;
         result.sort = list.sort; result.descending = list.descending;
         result.grouping = list.grouping === "default" ? "none" : list.grouping;
         result.opens = { mode: "smartLists", smartListId: list.id };
+        break;
+      }
+      case "board": {
+        const board = boards.find(item => item.name.toLowerCase() === value.toLowerCase() || item.id === value);
+        if (!board) { fail(`There's no board named "${value}".`); break; }
+        result.boardId = board.id;
+        result.query.mode = "boards";
+        result.query.boardId = board.id;
+        if (board.filter?.length) filters.push(...cloneTaskFilters(board.filter));
+        if (board.sort) result.sort = board.sort;
+        if (board.descending !== undefined) result.descending = board.descending;
+        if (!explicitGrouping) result.grouping = board.grouping && board.grouping !== "default" ? board.grouping : "column";
+        if (!explicitLayout) result.layout = board.layout === "list" ? "list" : board.layout === "calendar" ? "calendar" : "board";
+        result.opens = { mode: "boards", boardId: board.id };
         break;
       }
       case "project": {
@@ -193,6 +246,7 @@ export function parseTaskQuery(source: string, context: TaskQueryContext): Parse
         const anchor = rest ? parseDateExpression(rest, context.now, context.dateFormat) : undefined;
         if (rest && !anchor) { fail(`"${rest}" isn't a date I understand. Try a date such as ${todayIso(context.now)}, today, or next friday.`); break; }
         result.layout = layout;
+        explicitLayout = true;
         if (scope) result.calendarScope = CALENDAR_SCOPES[scope[1].toLowerCase()];
         if (anchor) result.calendarAnchor = anchor;
         break;
@@ -202,12 +256,13 @@ export function parseTaskQuery(source: string, context: TaskQueryContext): Parse
         const property = name === "date" || name === "none" ? undefined : propertyFor(name);
         if (name !== "date" && name !== "none" && !property) { fail(`Can't group by "${value}".`); break; }
         result.grouping = property?.key ?? (name as "date" | "none");
+        explicitGrouping = true;
         break;
       }
       default: {
         const property = propertyFor(key);
         if (!property) { fail(`Unknown option "${key}". Options: ${QUERY_KEYS.join(", ")}.`); break; }
-        const filter = condition(property, value, context);
+        const filter = condition(property, value, context, result.boardId);
         if (typeof filter === "string") fail(filter); else filters.push(filter);
       }
     }

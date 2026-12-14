@@ -8,7 +8,7 @@ import type { SidebarSection } from "./types";
  * The settings page's groups, in order: where tasks go, how they are written in notes, which are left out, how views
  * look, what the task sidebar lists, the calendar's colors, and the Tasks plugin import.
  */
-export const SETTING_GROUPS = ["General", "How tasks are written", "Ignored tasks", "Appearance", "Task sidebar", "Calendar", "Import"] as const;
+export const SETTING_GROUPS = ["General", "How tasks are written", "Ignored tasks", "Appearance", "Boards", "Task sidebar", "Calendar", "Import"] as const;
 type SettingGroup = typeof SETTING_GROUPS[number];
 
 /** Text settings apply once typing pauses, so each keystroke does not save and re-index the vault. */
@@ -293,6 +293,28 @@ export class TaskManagerSettingTab extends PluginSettingTab {
           this.plugin.refreshViews();
         })); }
       },
+      {
+        section: "Boards",
+        name: "Manage boards",
+        desc: "Create, edit, or delete user-defined boards. Each card's column is stored on its task line as a reserved tag (default #col/<slug>).",
+        render: (setting: Setting) => { setting.addButton(button => button.setButtonText("Manage boards…").onClick(() => this.plugin.openBoardManager())); }
+      },
+      {
+        section: "Boards",
+        name: "Hide board column tags in task rows",
+        desc: "Strip registered board column tags (such as #col/doing) from rendered task rows. They stay on the Markdown line in your notes.",
+        render: (setting: Setting) => { setting.addToggle(toggle => toggle.setValue(this.plugin.settings.hideBoardColumnTags).onChange(async value => {
+          this.plugin.settings.hideBoardColumnTags = value;
+          await this.plugin.saveSettings();
+          this.plugin.refreshViews();
+        })); }
+      },
+      {
+        section: "Boards",
+        name: "Repair board tags",
+        desc: "Find tasks carrying more than one column tag for an exclusive board and keep only the first column by registry order.",
+        render: (setting: Setting) => { setting.addButton(button => button.setButtonText("Repair…").onClick(() => void this.plugin.repairBoardTags())); }
+      },
       // Each of the task sidebar's sections can be left out of it.
       ...([
         ["favorites", "Favorites", "Show Favorites at the top: anything you add from its right-click menu, or drag in."],
@@ -300,6 +322,7 @@ export class TaskManagerSettingTab extends PluginSettingTab {
         ["today", "Today", "Show the Today list."],
         ["upcoming", "Upcoming", "Show the Upcoming list."],
         ["all", "All tasks", "Show the All Tasks list, with your smart lists under it."],
+        ["boards", "Boards", "Show the Boards heading with your user-defined boards under it."],
         ["projects", "Projects", "Show the Projects heading, which opens the Projects view, with your projects under it."],
         ["tags", "Tags", "Show the Tags heading with your tags under it."]
       ] as const satisfies ReadonlyArray<readonly [SidebarSection, string, string]>).map(([section, name, desc]) => ({

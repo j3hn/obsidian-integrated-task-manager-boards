@@ -71,7 +71,8 @@ describe("settings compatibility", () => {
       ["How tasks are written", ["Date format", "Link dates", "Update dates", "Tag format", "Record completion dates"]],
       ["Ignored tasks", ["Ignored folders and notes", "Ignored tags", "Ignore tasks in code blocks"]],
       ["Appearance", ["Style", "Task details", "Density", "Note group names", "Show subtasks in task views"]],
-      ["Task sidebar", ["Favorites", "Inbox", "Today", "Upcoming", "All tasks", "Projects", "Tags", "Files"]],
+      ["Boards", ["Manage boards", "Hide board column tags in task rows", "Repair board tags"]],
+      ["Task sidebar", ["Favorites", "Inbox", "Today", "Upcoming", "All tasks", "Boards", "Projects", "Tags", "Files"]],
       ["Calendar", ["Color calendar tasks by project", "Color calendar checkboxes by priority"]],
       ["Import", ["Import from the Tasks plugin"]]
     ]);

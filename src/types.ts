@@ -60,10 +60,11 @@ export interface Project extends ProjectProperties {
 
 export interface ProjectTotals { open: number; completed: number }
 
-export type TaskViewMode = "inbox" | "today" | "upcoming" | "all" | "projects" | "tags" | "smartLists";
+export type TaskViewMode = "inbox" | "today" | "upcoming" | "all" | "projects" | "tags" | "smartLists" | "boards";
 
 export interface TaskViewState {
   smartListId?: string;
+  boardId?: string;
   tag?: string;
   mode: TaskViewMode;
   projectPath?: string;
@@ -72,7 +73,7 @@ export interface TaskViewState {
 }
 
 /** `date`: the action date, the scheduled date or the deadline, whichever comes first. */
-export type TaskProperty = "tags" | "title" | "priority" | "date" | "scheduledDate" | "scheduledTime" | "deadline" | "deadlineTime" | "repeat" | "completed" | "duration" | "source" | "section" | "status";
+export type TaskProperty = "tags" | "title" | "priority" | "date" | "scheduledDate" | "scheduledTime" | "deadline" | "deadlineTime" | "repeat" | "completed" | "duration" | "source" | "folder" | "section" | "status" | "column";
 export type TaskSort = "date" | TaskProperty;
 export type TaskGrouping = "default" | "none" | "date" | TaskProperty;
 export type FilterOperator = "has" | "missing" | "is" | "isNot" | "contains" | "before" | "after" | "between";
@@ -94,6 +95,10 @@ export interface TaskQuery {
   mode: TaskViewMode | "project";
   showCompleted: boolean;
   projectPath?: string;
+  /** Active note path for resolving dynamic tokens such as `this folder`. */
+  sourcePath?: string;
+  /** Active board id for scoping `column` filters when multiple boards exist. */
+  boardId?: string;
   search?: string;
   filters?: TaskFilter[];
   dateFilter?: "overdue";
@@ -114,7 +119,38 @@ export interface TaskDraft extends ParsedTaskMetadata {
 }
 
 /** The view a smart list narrows, when it was made from one (View options › Convert to smart list). */
-export type SmartListScope = { mode: "inbox" | "today" | "upcoming" } | { mode: "project"; path: string } | { mode: "tag"; tag?: string; path?: string };
+export type SmartListScope = { mode: "inbox" | "today" | "upcoming" } | { mode: "project"; path: string } | { mode: "tag"; tag?: string; path?: string } | { mode: "board"; boardId: string };
+
+/** One column in a user-defined board; assignment is stored on the task line as `#<tagPrefix>/<slug>`. */
+export interface BoardColumn {
+  slug: string;
+  name: string;
+  color?: string;
+  order: number;
+  wipLimit?: number;
+  terminal?: boolean;
+}
+
+/** A user-defined board stored in plugin settings; its cards stay in their notes and track columns via reserved tags. */
+export interface BoardDefinition {
+  id: string;
+  name: string;
+  columns: BoardColumn[];
+  /** Reserved tag namespace without leading `#` (default `"col"`). */
+  tagPrefix: string;
+  /** Enforce at most one column tag in this board's namespace per task (default `true`). */
+  exclusive: boolean;
+  /** Optional subset and display order of column slugs. */
+  visibleColumns?: string[];
+  hideEmpty: boolean;
+  filter?: TaskFilter[];
+  sort?: TaskSort;
+  descending?: boolean;
+  grouping?: TaskGrouping;
+  layout?: "list" | "calendar" | "kanban";
+  /** Optional opt-in: moving a task into a `terminal` column also sets its status to Done. */
+  completeOnTerminal?: boolean;
+}
 
 export interface SmartList {
   id: string;
@@ -160,6 +196,10 @@ export interface NavOrder { projects: string[]; tags: string[]; files: Record<st
 
 export interface TaskManagerSettings {
   smartLists: SmartList[];
+  /** User-defined boards whose columns map to reserved task tags (`#col/<slug>` by default). */
+  boards: BoardDefinition[];
+  /** Strip registered board column tags from rendered task rows. */
+  hideBoardColumnTags: boolean;
   taskMode: boolean;
   linkDates: boolean;
   /** How task tags are written, and the only form read as one: `#tag` ("hash") or `#[[tag]]` ("wikilink"). */
@@ -237,12 +277,14 @@ export interface TaskManagerSettings {
 }
 
 /** The task sidebar's sections, in its order, which settings can leave out: Favorites, the lists (All Tasks with the
- * smart lists under it), Projects and Tags. */
-export const SIDEBAR_SECTIONS = ["favorites", "inbox", "today", "upcoming", "all", "projects", "tags"] as const;
+ * smart lists under it), Boards, Projects and Tags. */
+export const SIDEBAR_SECTIONS = ["favorites", "inbox", "today", "upcoming", "all", "boards", "projects", "tags"] as const;
 export type SidebarSection = typeof SIDEBAR_SECTIONS[number];
 
 export const DEFAULT_SETTINGS: TaskManagerSettings = {
   smartLists: [],
+  boards: [],
+  hideBoardColumnTags: false,
   taskMode: false,
   linkDates: false,
   tagFormat: "hash",

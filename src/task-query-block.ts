@@ -4,6 +4,8 @@ import { renderCalendar } from "./calendar-view";
 import { calendarDate, rescheduledDraft, type CalendarScope } from "./calendar";
 import { formatDate, todayIso } from "./date";
 import { kanbanColumns } from "./kanban";
+import { stripBoardColumnTags } from "./boards";
+import { resolveVaultFolder } from "./folder-scope";
 import { groupTasks, orderTaskTree, sortTasks } from "./query";
 import { isRepeatingTask, recurringFile } from "./recurring-task";
 import { parseTaskQuery, QUERY_KEYS, type ParsedTaskQuery } from "./task-query";
@@ -82,7 +84,9 @@ export class TaskQueryBlock extends MarkdownRenderChild {
     root.toggleClass("tm-density-compact", settings.density === "compact");
     const parsed = parseTaskQuery(this.source, {
       sourcePath: this.sourcePath, dateFormat: this.plugin.dateFormat(), smartLists: settings.smartLists,
-      resolveNote: name => this.plugin.app.metadataCache.getFirstLinkpathDest(name, this.sourcePath)?.path
+      boards: settings.boards,
+      resolveNote: name => this.plugin.app.metadataCache.getFirstLinkpathDest(name, this.sourcePath)?.path,
+      resolveFolder: name => resolveVaultFolder(name, this.plugin.app)
     });
     root.toggleClass("is-kanban-view", !parsed.errors.length && parsed.layout === "board");
     root.toggleClass("is-calendar-view", !parsed.errors.length && parsed.layout === "calendar");
@@ -94,7 +98,7 @@ export class TaskQueryBlock extends MarkdownRenderChild {
       box.createDiv({ cls: "tm-query-help", text: `Options: ${QUERY_KEYS.join(", ")}.` });
       return;
     }
-    const all = sortTasks(this.plugin.index.query(parsed.query), parsed.sort, parsed.descending);
+    const all = sortTasks(this.plugin.index.query(parsed.query), parsed.sort, parsed.descending, parsed.boardId);
     // A calendar shows a period, so every task in it; it has no room for tasks without a date.
     const tasks = parsed.layout === "calendar" ? all.filter(task => calendarDate(task)) : all;
     if (parsed.title) {
@@ -103,7 +107,9 @@ export class TaskQueryBlock extends MarkdownRenderChild {
       header.createSpan({ cls: "tm-section-count", text: String(tasks.length) });
     }
     if (parsed.layout === "calendar") { this.renderCalendar(root, tasks, parsed); return; }
-    if (!tasks.length) { root.createDiv({ cls: "tm-query-empty", text: "No matching tasks." }); return; }
+    const board = parsed.boardId ? settings.boards?.find(item => item.id === parsed.boardId) : undefined;
+    const renderEmptyBoard = Boolean(board && parsed.layout === "board" && !board.hideEmpty);
+    if (!tasks.length && !renderEmptyBoard) { root.createDiv({ cls: "tm-query-empty", text: "No matching tasks." }); return; }
     const shown = parsed.layout === "board" ? this.renderBoard(root, tasks, parsed) : this.renderList(root, tasks, parsed);
     if (shown < tasks.length) {
       const footer = root.createDiv({ cls: "tm-query-footer" });
@@ -118,7 +124,7 @@ export class TaskQueryBlock extends MarkdownRenderChild {
   /** Rows, under a heading per group, up to the limit; returns how many it shows. */
   private renderList(root: HTMLElement, tasks: Task[], parsed: ParsedTaskQuery): number {
     let remaining = parsed.limit;
-    const groups = parsed.grouping === "none" || parsed.grouping === "default" ? new Map([["", tasks]]) : groupTasks(tasks, parsed.grouping);
+    const groups = parsed.grouping === "none" || parsed.grouping === "default" ? new Map([["", tasks]]) : groupTasks(tasks, parsed.grouping, false, parsed.boardId);
     for (const [key, group] of groups) {
       if (remaining <= 0) break;
       if (key) root.createDiv({ cls: "tm-query-group", text: this.groupTitle(key, parsed.grouping) });
@@ -136,14 +142,20 @@ export class TaskQueryBlock extends MarkdownRenderChild {
    */
   private renderBoard(root: HTMLElement, tasks: Task[], parsed: ParsedTaskQuery): number {
     const shown = tasks.slice(0, parsed.limit);
-    const grouping: TaskGrouping = parsed.grouping === "none" || parsed.grouping === "default" ? "status" : parsed.grouping;
+    const boardDef = parsed.boardId ? this.plugin.settings.boards?.find(item => item.id === parsed.boardId) : undefined;
+    const grouping: TaskGrouping = parsed.grouping === "none" || parsed.grouping === "default" ? (boardDef ? "column" : "status") : parsed.grouping;
     const closed = [STATUS_LABELS.done, STATUS_LABELS.cancelled];
-    const columns = kanbanColumns(shown, grouping).filter(column => grouping !== "status" || parsed.query.showCompleted || column.tasks.length || !closed.includes(column.title));
+    const columns = kanbanColumns(shown, grouping, boardDef).filter(column => grouping !== "status" || parsed.query.showCompleted || column.tasks.length || !closed.includes(column.title));
     const board = root.createDiv({ cls: "tm-kanban", attr: { "aria-label": "Task board" } });
     for (const column of columns) {
-      const section = board.createEl("section", { cls: "tm-kanban-column" });
-      const header = section.createDiv({ cls: "tm-kanban-column-header" });
+      const section = board.createEl("section", { cls: `tm-kanban-column${column.terminal ? " is-terminal" : ""}` });
+      if (column.color) section.style.setProperty("--tm-board-col-color", column.color);
+      const header = section.createDiv({ cls: `tm-kanban-column-header${column.overWip ? " is-over-wip" : ""}` });
+      if (column.color) header.createSpan({ cls: "tm-board-col-dot", attr: { "aria-hidden": "true" } });
       header.createEl("h2", { text: this.groupTitle(column.title, grouping) });
+      if (column.isBoardColumn) {
+        header.createSpan({ cls: "tm-kanban-column-count", text: column.wipLimit ? `${column.tasks.length}/${column.wipLimit}` : String(column.tasks.length) });
+      }
       const list = section.createDiv({ cls: "tm-task-list", attr: { role: "list" } });
       for (const task of column.tasks) this.renderRow(list, task, 0, grouping, undefined, true);
       if (!column.tasks.length) section.createDiv({ cls: "tm-kanban-empty", text: "No tasks" });
@@ -218,9 +230,10 @@ export class TaskQueryBlock extends MarkdownRenderChild {
       // As in a task view: routine-note repeats get an icon (in the Things style the repeat icon is the checkbox).
       if (!things && recurringFile(app, task)) setIcon(primary.createSpan({ cls: "tm-task-recurring", attr: { role: "img", "aria-label": "Recurring task", title: "Recurring task" } }), "repeat-2");
     } catch { /* Ambiguous recurring links remain editable through the task editor. */ }
+    const tags = this.plugin.settings.hideBoardColumnTags ? stripBoardColumnTags(task.tags) : task.tags ?? [];
     const details: TaskDetailsOptions & { tags: string[]; openSource: () => void } = {
       grouping: grouping === "default" ? "none" : grouping, dateFormat: this.plugin.dateFormat(),
-      source: task.path !== this.sourcePath ? task.path : undefined, tags: task.tags ?? [],
+      source: task.path !== this.sourcePath ? task.path : undefined, tags,
       edit: (property: TaskEditorProperty) => this.plugin.openTask(task, property),
       openSource: () => {
         const file = app.vault.getAbstractFileByPath(task.path);

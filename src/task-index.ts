@@ -1,4 +1,5 @@
 import { frontmatterTags, isIgnoredPath, isIgnoredTag, visibleTasks } from "./ignore";
+import { isBoardColumnTag } from "./boards";
 import { parseProjectProperties, parseProjectParent } from "./project-properties";
 import { codeBlockTasks, scanSections, splitDestination, type NoteHeading } from "./structure";
 import { getAllTags, type App, type EventRef, type Events, TFile } from "obsidian";
@@ -269,7 +270,7 @@ export class TaskIndex {
   }
 
   taskHasTagPath(task: Task, path: string): boolean {
-    return (task.tags ?? []).some(tag => this.resolveTag(tag, task.path)?.path === path);
+    return (task.tags ?? []).some(tag => !isBoardColumnTag(tag) && this.resolveTag(tag, task.path)?.path === path);
   }
 
   /** The first tag, in task order, that links to this note. */
@@ -277,6 +278,7 @@ export class TaskIndex {
     if (!this.tagsByPath) {
       this.tagsByPath = new Map();
       for (const task of this.sortedAllTasks()) for (const tag of task.tags ?? []) {
+        if (isBoardColumnTag(tag)) continue;
         const file = this.resolveTag(tag, task.path);
         if (file && !this.tagsByPath.has(file.path)) this.tagsByPath.set(file.path, tag);
       }
@@ -286,10 +288,11 @@ export class TaskIndex {
 
   /** The note the first task using this tag links to. */
   tagFile(tag: string): TFile | undefined {
+    if (isBoardColumnTag(tag)) return undefined;
     if (!this.filesByTag) {
       this.filesByTag = new Map();
       for (const task of this.sortedAllTasks()) for (const name of task.tags ?? []) {
-        if (this.filesByTag.has(name)) continue;
+        if (isBoardColumnTag(name) || this.filesByTag.has(name)) continue;
         const file = this.resolveTag(name, task.path);
         if (file?.extension === "md") this.filesByTag.set(name, file);
       }

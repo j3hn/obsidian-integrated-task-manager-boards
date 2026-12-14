@@ -31,7 +31,9 @@ import { TaskStore, type TaskChange } from "./task-store";
 import { TasksImportModal } from "./tasks-import-modal";
 import { TASK_QUERY_LANGUAGE, TASK_QUERY_TEMPLATE, TaskQueryBlock } from "./task-query-block";
 import { TaskMainView, TASK_MAIN_VIEW, tasksOpenInSidebar } from "./task-view";
-import { DEFAULT_SETTINGS, SIDEBAR_SECTIONS, type Project, type SavedViewOptions, type SmartList, type ViewLayout, type ViewPeriod, type Task, type TaskDraft, type TaskManagerSettings, type TaskViewMode, type TaskViewState } from "./types";
+import { DEFAULT_SETTINGS, SIDEBAR_SECTIONS, type BoardDefinition, type Project, type SavedViewOptions, type SmartList, type ViewLayout, type ViewPeriod, type Task, type TaskDraft, type TaskManagerSettings, type TaskViewMode, type TaskViewState } from "./types";
+import { findMultiColumnTagConflicts, repairedTagsForTask, sanitizeBoards, setRegisteredBoards, validateBoardDefinition } from "./boards";
+import { BoardEditorModal, BoardManagerModal } from "./board-editor";
 import { TaskManagerSettingTab } from "./settings";
 import { addProjectProperties, setProjectDescription } from "./project-properties";
 import { dailyNoteDateFormat } from "./daily-notes";
@@ -100,6 +102,7 @@ export default class TaskManagerPlugin extends Plugin {
       ["today", "Open today", "open-today"],
       ["upcoming", "Open upcoming", "open-upcoming"],
       ["all", "Open all tasks", "open-all-tasks"],
+      ["boards", "Open boards", "open-boards"],
       ["projects", "Open projects", "open-projects"]
     ];
     for (const [mode, name, id] of commands) {
@@ -170,6 +173,8 @@ export default class TaskManagerPlugin extends Plugin {
     this.addCommand({ id: "edit-task-properties", name: "Open task menu", checkCallback: checking => this.editSelectedTaskProperties(checking) });
     this.addCommand({ id: "new-task", name: "Create new task", callback: () => this.newTask() });
     this.addCommand({ id: "new-project", name: "Create new project", callback: () => this.openProjectCreator() });
+    this.addCommand({ id: "new-board", name: "Create new board", callback: () => this.openBoardEditor() });
+    this.addCommand({ id: "repair-board-tags", name: "Repair board tags", callback: () => void this.repairBoardTags() });
     this.addCommand({ id: "add-heading", name: "Add new heading", checkCallback: checking => {
       const view = this.app.workspace.getActiveViewOfType(TaskMainView);
       if (!view?.headingNote) return false;
@@ -339,6 +344,9 @@ export default class TaskManagerPlugin extends Plugin {
     // Settings from older versions that no longer exist; drop them so they are not saved back.
     for (const key of LEGACY_SETTINGS) delete (this.settings as unknown as Record<string, unknown>)[key];
     this.settings.smartLists = Array.isArray(this.settings.smartLists) ? this.settings.smartLists : [];
+    this.settings.boards = sanitizeBoards(this.settings.boards);
+    this.settings.hideBoardColumnTags = this.settings.hideBoardColumnTags === true;
+    setRegisteredBoards(this.settings.boards);
     this.settings.taskMode = this.settings.taskMode === true;
     this.settings.panelsPlaced = this.settings.panelsPlaced === true;
     if (this.settings.tagFormat !== "hash" && this.settings.tagFormat !== "wikilink") this.settings.tagFormat = DEFAULT_SETTINGS.tagFormat;
@@ -365,7 +373,7 @@ export default class TaskManagerPlugin extends Plugin {
     this.settings.customFileOrder = this.settings.customFileOrder === true;
     const favorites: unknown = this.settings.favorites;
     this.settings.favorites = Array.isArray(favorites)
-      ? [...new Set(favorites.filter((key): key is string => typeof key === "string" && /^(mode|list|project|tag|file|folder):./.test(key)))] : [];
+      ? [...new Set(favorites.filter((key): key is string => typeof key === "string" && /^(mode|list|board|project|tag|file|folder):./.test(key)))] : [];
     // A fresh object, never the defaults' own.
     this.settings.navOrder = navOrderFrom(this.settings.navOrder);
     // Griply is the default; only an explicit Things choice keeps Things.
@@ -538,6 +546,91 @@ export default class TaskManagerPlugin extends Plugin {
   private refreshSmartLists(): void {
     this.refreshNavigation();
     this.refreshViews();
+  }
+
+  openBoardEditor(board?: BoardDefinition): void {
+    new BoardEditorModal(this.app, this, board).open();
+  }
+
+  openBoardManager(): void {
+    new BoardManagerModal(this.app, this).open();
+  }
+
+  async saveBoard(board: BoardDefinition): Promise<BoardDefinition> {
+    const userTags = this.index?.tagSummaries().map(tag => tag.name) ?? [];
+    const error = validateBoardDefinition(board, userTags, this.settings.boards ?? []);
+    if (error) throw new Error(error);
+    const previous = this.settings.boards ?? [];
+    const exists = previous.some(item => item.id === board.id);
+    const sanitized = sanitizeBoards([board])[0];
+    if (!sanitized) throw new Error("Invalid board definition.");
+    this.settings.boards = exists ? previous.map(item => item.id === sanitized.id ? sanitized : item) : [...previous, sanitized];
+    setRegisteredBoards(this.settings.boards);
+    try { await this.saveSettings(); }
+    catch (cause) {
+      this.settings.boards = previous;
+      setRegisteredBoards(previous);
+      throw cause;
+    }
+    this.index?.applyIgnoreRules();
+    this.refreshSmartLists();
+    return sanitized;
+  }
+
+  async deleteBoard(id: string): Promise<void> {
+    const previous = this.settings.boards ?? [];
+    const favorites = this.settings.favorites;
+    this.settings.boards = previous.filter(board => board.id !== id);
+    this.settings.favorites = favorites.filter(key => key !== `board:${id}`);
+    delete this.settings.viewLayouts[`board:${id}`];
+    delete this.settings.viewPeriods[`board:${id}`];
+    setRegisteredBoards(this.settings.boards);
+    try { await this.saveSettings(); }
+    catch (cause) {
+      this.settings.boards = previous;
+      this.settings.favorites = favorites;
+      setRegisteredBoards(previous);
+      throw cause;
+    }
+    for (const leaf of this.app.workspace.getLeavesOfType(TASK_MAIN_VIEW)) {
+      if (leaf.view.getState().boardId === id) await leaf.setViewState({ type: TASK_MAIN_VIEW, state: { mode: "boards" } });
+    }
+    this.index?.applyIgnoreRules();
+    this.refreshSmartLists();
+  }
+
+  /** Find tasks carrying multiple column tags for an exclusive board and repair them in one undoable batch. */
+  async repairBoardTags(): Promise<void> {
+    const conflicts = findMultiColumnTagConflicts(this.index.allTasks(), this.settings.boards ?? []);
+    if (!conflicts.length) {
+      new Notice("No duplicate board column tags found.");
+      return;
+    }
+    const byTask = new Map<string, { task: Task; conflicts: typeof conflicts }>();
+    for (const conflict of conflicts) {
+      const entry = byTask.get(conflict.task.id) ?? { task: conflict.task, conflicts: [] };
+      entry.conflicts.push(conflict);
+      byTask.set(conflict.task.id, entry);
+    }
+    const entries = [...byTask.values()];
+    const preview = entries.slice(0, 5).map(({ task, conflicts: items }) =>
+      `• ${task.title}: keep #${items[0].keepTag}, remove ${items.flatMap(i => i.removeTags).map(t => `#${t}`).join(", ")}`
+    ).join("\n");
+    const more = entries.length > 5 ? `\n…and ${entries.length - 5} more.` : "";
+    openConfirm(this.app, {
+      title: `Repair board tags on ${entries.length} task${entries.length === 1 ? "" : "s"}?`,
+      message: `These tasks carry more than one column tag. Each will keep its first column by registry order (undoable):\n\n${preview}${more}`,
+      confirm: "Repair tags",
+      run: () => void this.store.bulkUpdate(
+        entries.map(entry => entry.task),
+        task => ({ tags: repairedTagsForTask(task, byTask.get(task.id)!.conflicts) })
+      ).then(async paths => {
+        for (const path of paths) await this.index.refreshPath(path);
+        new Notice(`Repaired board tags in ${paths.length} note${paths.length === 1 ? "" : "s"}.`);
+      }).catch((cause: unknown) => {
+        new Notice(cause instanceof Error ? cause.message : "Could not repair board tags.");
+      })
+    });
   }
 
   /** Whether the task sidebar's Favorites holds `key` ("mode:today", "list:<id>", "project:<path>", "tag:<name>", "file:<path>" or "folder:<path>"). */

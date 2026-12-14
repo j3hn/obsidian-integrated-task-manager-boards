@@ -5,8 +5,9 @@ import { openChoicePopover, PRIORITY_CHOICES, projectChoices, repeatChoices, REP
 import { openDatePopover } from "./date-popover";
 import type { TaskEditorProperty } from "./task-editor";
 import { openTagsPopover } from "./task-menu";
+import { assignBoardColumnTags, columnNameForSlug, orderedBoardColumns, stripBoardColumnTags, taskBoardColumn } from "./boards";
 import { STATUS_ICONS, STATUS_LABELS, TASK_STATUSES } from "./task-status";
-import type { Task, TaskStatus } from "./types";
+import type { BoardDefinition, Task, TaskStatus } from "./types";
 
 /** What the property popovers write through: a task view, or the Task Details sidebar beside a note. */
 export interface PropertyEditorHost {
@@ -129,8 +130,12 @@ export class TaskPropertyEditors {
    */
   tags(tasks: Task[], anchor: HTMLElement, beside = false): void {
     const ids = tasks.map(task => task.id);
+    const hideBoardTags = this.plugin.settings.hideBoardColumnTags;
     const counts = new Map<string, number>();
-    for (const task of tasks) for (const tag of task.tags ?? []) counts.set(tag, (counts.get(tag) ?? 0) + 1);
+    for (const task of tasks) {
+      const visible = hideBoardTags ? stripBoardColumnTags(task.tags) : (task.tags ?? []);
+      for (const tag of visible) counts.set(tag, (counts.get(tag) ?? 0) + 1);
+    }
     const own = [...counts].sort(([a], [b]) => a.localeCompare(b)).map(([name, count]) => ({ name, state: count === tasks.length ? "all" as const : "some" as const }));
     const others = this.plugin.index.tagSummaries().map(tag => tag.name).filter(name => !counts.has(name)).map(name => ({ name, state: "none" as const }));
     let queue = Promise.resolve();
@@ -168,6 +173,29 @@ export class TaskPropertyEditors {
       anchor, beside, label: "Status", selected: current, cycleKey: "s",
       choices: TASK_STATUSES.map(status => ({ value: status, label: STATUS_LABELS[status], icon: STATUS_ICONS[status] })),
       choose: value => { done?.(); this.host.setStatus(task, value as TaskStatus, tasks); }
+    });
+  }
+
+  /** Assign tasks to a board column (updates only the column tag in place, never moving the task line). */
+  column(tasks: Task[], anchor: HTMLElement, board: BoardDefinition, beside = true, done?: () => void): void {
+    const slugs = tasks.map(task => taskBoardColumn(task, board)?.slug ?? "");
+    const current = slugs.every(slug => slug === slugs[0]) ? slugs[0] : undefined;
+    const choices: Choice[] = [
+      ...orderedBoardColumns(board).map(col => ({ value: col.slug, label: col.name, icon: "columns-3" })),
+      { value: "", label: "Unassigned", icon: "circle-dashed", separated: true }
+    ];
+    openChoicePopover({
+      anchor, beside, label: `Move to column (${board.name})`, selected: current, choices,
+      choose: value => {
+        done?.();
+        const slug = value || undefined;
+        const label = slug ? columnNameForSlug(slug, [board], board.id) : "Unassigned";
+        void this.host.updateTasks(tasks, task => {
+          const tags = assignBoardColumnTags(task.tags, board, slug);
+          const terminalComplete = Boolean(slug && board.completeOnTerminal && board.columns.find(c => c.slug === slug)?.terminal && !task.completed);
+          return terminalComplete ? { tags, status: "done", completed: true } : { tags };
+        }, `Could not move to ${label}.`);
+      }
     });
   }
 }

@@ -92,6 +92,51 @@ Click the filter button in a view's tab header, beside Obsidian's own buttons, t
 
 Each view remembers its own options and layout. To keep a setup, choose **Convert to smart list** at the bottom of View options and give it a name. Smart lists appear in the task sidebar under **All Tasks** and update as your tasks change. To change a smart list later, adjust its View options and choose **Update smart list** at the bottom.
 
+### Scope views by folder
+
+Pick **Folder** under **View options → Location** (or in **More conditions…**) to limit any view, board, smart list, or sidebar list to one or more folders:
+
+- **Prefix match with subfolders:** choosing `Notes/Daily` includes `Notes/Daily/2026-12-14.md` and everything nested beneath it, without matching sibling folders such as `Notes/Daily Archive/`.
+- **Multiple folders and negation:** pick several folders to match any of them (OR), or use **Is not** in **More conditions…** to exclude folders. Values come from an autocomplete over your vault's folder tree.
+- **`this folder`:** wherever a source note is in context (such as a `task-query` block or the Task details sidebar following an open note), you can scope to **This folder** dynamically.
+- **Precedence:** global **Ignored folders and notes** and **Ignored tags** always win over any folder filter. Folder scoping runs at query time without changing scanning or the index cache.
+- **Projects and capture:** a project row appears only if its own note lives inside the folder scope. Its progress bar still counts every task in the project (with a quiet hint when a folder filter is active). If your configured **Inbox note** sits outside the active folder filter, capturing a task warns once so new tasks never disappear unexpectedly.
+
+### Boards
+
+Create user-defined **Boards** from the **Boards** section in the task sidebar (or **Settings → Boards → Manage boards…**) to organise tasks across named, ordered, coloured columns without moving lines in your notes:
+
+- **Stored on the task line:** each card's column is stored on its checklist line as a reserved tag (`#col/<slug>` by default, respecting your **Tag format** setting `#tag` or `#[[tag]]`). Dragging a card between columns edits that single tag in place — your note's headings, indentation, order, subtasks and notes are never moved.
+- **Registry in settings:** board definitions (name, columns, order, colours, optional soft WIP limits, hidden columns, default filters/sort/layout) live in plugin settings. Cards inside a column follow the view's sort order (manual vertical reordering inside a column is intentionally out of scope; cards drag horizontally between columns).
+- **Layouts and folder scoping compose:** every board supports Board, List and Calendar layouts and carries optional filters (including **Folder** filters). Empty columns render unless **Hide empty columns** is enabled, alongside an **Unassigned** bucket. A column's WIP limit changes its header styling when exceeded and never blocks a drop.
+- **Reserved tags stay out of your tag system:** registered column tags are excluded from tag summaries, sidebar tag lists, tag counts, tag navigation, and **Ignored tags** checks. Enable **Settings → Boards → Hide board column tags in task rows** to strip them from rendered rows as well.
+
+Example board configuration (created via **Boards → New board** or **Settings → Boards → Manage boards…**):
+
+```json
+{
+  "name": "Daily & Projects Board",
+  "tagPrefix": "col",
+  "exclusive": true,
+  "hideEmpty": false,
+  "filter": [{ "property": "folder", "operator": "is", "values": ["Notes/Daily", "Projects"] }],
+  "columns": [
+    { "slug": "backlog", "name": "Backlog", "color": "gray", "order": 0 },
+    { "slug": "doing", "name": "Doing", "color": "blue", "order": 1, "wipLimit": 3 },
+    { "slug": "waiting", "name": "Waiting", "color": "orange", "order": 2 },
+    { "slug": "review", "name": "Review", "color": "purple", "order": 3 },
+    { "slug": "done", "name": "Done", "color": "green", "order": 4, "terminal": true }
+  ]
+}
+```
+
+#### Columns are not statuses
+
+- **Completing a task does not move its column.** Checking a task off (`[x]`) keeps its `#col/<slug>` tag unchanged. A column's optional `terminal` flag only affects header styling unless you explicitly opt into **Complete tasks moved to terminal columns** on that board.
+- **Recurring tasks keep their column** when completing them advances the task to its next date.
+- **Completed and cancelled tasks keep their tag** and remain hidden on boards just like every other view unless completed tasks are shown.
+- **Duplicate column tags:** if a task ends up with two column tags for an exclusive board (for example after editing a note by hand), it renders under the first column by registry order. Run **Repair board tags** from the command palette or **Settings → Boards** to list and clean them up in one undoable edit.
+
 ### The Task details sidebar
 
 The Task details sidebar sits in Obsidian's right sidebar. It shows the task you select, or else a list you choose: click its heading to pick **Smart Context**, Inbox, Today, Upcoming, All Tasks, a smart list, a project or a tag (type to search them), and use the filter button beside it to filter, sort and group that list.
@@ -217,12 +262,15 @@ Write one option per line:
 | --- | --- |
 | `view` | `today`, `upcoming`, `inbox`, `all`, `overdue` |
 | `smart list` | `Quick wins` (uses that list's filters, sort and grouping) |
+| `board` | `Work board` (applies that board's columns, filters, sort and board layout) |
+| `folder` | `Notes/Daily`, `Notes/Daily, Projects`, `is not Archive`, or `this folder` |
+| `column` | `doing, review` or `is not done` (matches board column slugs or names) |
 | `project` | `[[Website Refresh]]`, or `this` for the note the block is in |
 | `note` | `this`, `[[Inbox]]` (tasks written in that note) |
 | Any property | `priority: 1, 2` · `tags: work or home` · `status: in progress, waiting` · `repeat: has` · `task title: contains report` |
 | Dates | `deadline: before next friday` · `scheduled: between today and in 7 days` · `completed: after 7 days ago` · `deadline: missing` |
 | `search` | words in the title, notes or tags |
-| `sort`, `group` | `sort: priority desc` · `group: source` |
+| `sort`, `group` | `sort: priority desc` · `group: source` · `group: column` · `group: folder` |
 | `layout` | `list` (the default), `board`, `calendar`, or `calendar` followed by `day`, `4 days`, `week` or `month` and a date to open on |
 | `limit` | how many tasks a list or board shows (50 by default) |
 | `title` | a heading for the list |
@@ -337,9 +385,11 @@ Dataview-style fields such as `[due:: 2026-10-01]` are converted too, and your T
 
 ## Manual installation
 
-1. Download `main.js`, `manifest.json` and `styles.css` from the [latest release](https://github.com/kuberrr0/obsidian-integrated-tasks/releases/latest).
-2. Put them in your vault's `.obsidian/plugins/integrated-task-manager/` folder.
-3. Reload Obsidian and enable **Integrated Task Manager** under **Settings → Community plugins**.
+> **Note:** This fork uses plugin ID `integrated-task-manager-boards`. Do not enable both upstream `integrated-task-manager` and this fork at the same time — see [FORK.md](FORK.md) for migration instructions.
+
+1. Download `main.js`, `manifest.json` and `styles.css` from a release (or install via BRAT).
+2. Put them in your vault's `.obsidian/plugins/integrated-task-manager-boards/` folder.
+3. Reload Obsidian and enable **Integrated Task Manager (Boards)** under **Settings → Community plugins**.
 
 ## Contributing
 

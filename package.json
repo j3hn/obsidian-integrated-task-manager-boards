@@ -1,6 +1,6 @@
 {
-  "name": "obsidian-integrated-task-manager",
-  "version": "0.25.1",
+  "name": "obsidian-integrated-task-manager-boards",
+  "version": "0.26.0",
   "description": "A Markdown-native task manager for Obsidian.",
   "main": "main.js",
   "scripts": {

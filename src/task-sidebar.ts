@@ -24,7 +24,9 @@ import type { OpenEditorState } from "./main";
 import { groupingLabel, ViewOptionsPanel, type ViewOptionsState } from "./view-options";
 import { dismissPopovers, openChoicePopover } from "./choice-popover";
 import { cloneTaskFilters, UNDATED_FILTERS } from "./task-filters";
-import { listGlyph, navIcon, SMART_LIST_GLYPH, TAG_GLYPH } from "./navigation-view";
+import { BOARD_GLYPH, listGlyph, navIcon, SMART_LIST_GLYPH, TAG_GLYPH } from "./navigation-view";
+import { stripBoardColumnTags } from "./boards";
+import { folderDisplayLabel, vaultFolderPaths } from "./folder-scope";
 import { activeProjects, renderProjectProgress } from "./project-progress";
 import { openProjectDraftProperty } from "./project-menu";
 import { projectColorValue } from "./project-properties";
@@ -440,11 +442,18 @@ export class TaskSidebarView extends ItemView {
       // A list made from a view filters that view's tasks, and groups them as it does by default.
       const scope = list.scope;
       const query: TaskQuery = {
-        mode: scope?.mode === "project" ? "project" : scope?.mode === "tag" ? "tags" : scope?.mode ?? "all", showCompleted: false, filters: cloneTaskFilters(list.filters),
-        ...(scope?.mode === "project" ? { projectPath: scope.path } : {}), ...(scope?.mode === "tag" ? { tag: scope.tag, tagPath: scope.path } : {})
+        mode: scope?.mode === "project" ? "project" : scope?.mode === "tag" ? "tags" : scope?.mode === "board" ? "boards" : scope?.mode ?? "all", showCompleted: false, filters: cloneTaskFilters(list.filters),
+        ...(scope?.mode === "project" ? { projectPath: scope.path } : {}), ...(scope?.mode === "tag" ? { tag: scope.tag, tagPath: scope.path } : {}),
+        ...(scope?.mode === "board" ? { boardId: scope.boardId } : {})
       };
-      const group = list.grouping !== "default" ? list.grouping : scope?.mode === "today" ? "today" : scope?.mode === "upcoming" ? "date" : "none";
+      const group = list.grouping !== "default" ? list.grouping : scope?.mode === "today" ? "today" : scope?.mode === "upcoming" ? "date" : scope?.mode === "board" ? "column" : "none";
       return { key: `smartList:${list.id}`, label: list.name, query, sort: list.sort, descending: list.descending, group };
+    }
+    const board = chosen?.startsWith("board:") ? (this.plugin.settings.boards ?? []).find(item => `board:${item.id}` === chosen) : undefined;
+    if (board) {
+      const query: TaskQuery = { mode: "boards", boardId: board.id, showCompleted: false, ...(board.filter?.length ? { filters: cloneTaskFilters(board.filter) } : {}) };
+      const group = board.grouping && board.grouping !== "default" ? board.grouping : "column";
+      return { key: `board:${board.id}`, label: board.name, query, sort: board.sort ?? "date", descending: board.descending ?? false, group };
     }
     const view = IDLE_VIEWS.find(([value]) => value === chosen);
     if (!view) return this.contextView();
@@ -528,6 +537,9 @@ export class TaskSidebarView extends ItemView {
       clear: () => { this.plugin.saveViewOptions?.(`sidebar:${this.idleView().key}`, undefined); this.render(); },
       // Read lazily: the panel outlives task changes, so choices must reflect the current tasks.
       tasks: () => this.plugin.index.allTasks(),
+      folders: () => vaultFolderPaths(this.app, this.plugin.index.allTasks()),
+      hasSourceNote: () => Boolean(this.note.noteView()?.file?.path ?? this.taskView()?.pagePath),
+      boardId: () => this.idleView().query.boardId,
       expanded: () => this.idleOptionsOpen,
       setExpanded: open => { this.idleOptionsOpen = open; }
     });
@@ -555,6 +567,7 @@ export class TaskSidebarView extends ItemView {
           return { value, label, icon, cls: `${glyph(color)}${style === "things" && value === "today" ? " is-filled" : ""}` };
         }),
         ...this.plugin.settings.smartLists.map((list, index) => ({ value: `smartList:${list.id}`, label: list.name, icon: SMART_LIST_GLYPH.icon, cls: glyph(SMART_LIST_GLYPH.color), separated: index === 0 })),
+        ...(this.plugin.settings.boards ?? []).map((board, index) => ({ value: `board:${board.id}`, label: board.name, icon: BOARD_GLYPH.icon, cls: glyph(BOARD_GLYPH.color), separated: index === 0 })),
         // A project's progress, in its colour, as the task sidebar draws it.
         ...projects.map((project, index) => ({
           value: `project:${project.path}`, label: project.name, separated: index === 0, cls: "is-project",
@@ -579,7 +592,8 @@ export class TaskSidebarView extends ItemView {
     const sort = own?.sort ?? idle.sort;
     const descending = own ? own.descending : idle.descending;
     const grouping = own && own.grouping !== "default" ? own.grouping : idle.group;
-    const all = sortTasks(this.plugin.index.query({ ...idle.query, filters: [...idle.query.filters ?? [], ...this.idleFilters(idle)] }), sort, descending);
+    const sourcePath = this.note.noteView()?.file?.path ?? this.taskView()?.pagePath;
+    const all = sortTasks(this.plugin.index.query({ ...idle.query, sourcePath, filters: [...idle.query.filters ?? [], ...this.idleFilters(idle)] }), sort, descending, idle.query.boardId);
     const ids = new Set(all.map(task => task.id));
     // Subtasks go with their task.
     const tasks = all.filter(task => !task.parentId || !ids.has(task.parentId));
@@ -602,7 +616,7 @@ export class TaskSidebarView extends ItemView {
     // Today's tasks are headed Today only below overdue ones.
     const groups: Array<readonly [string, Task[]]> = grouping === "today"
       ? shown.some(overdue) ? ([["Overdue", shown.filter(overdue)], ["Today", shown.filter(task => !overdue(task))]] as const).filter(([, group]) => group.length) : [["", shown]]
-      : grouping === "none" ? [["", shown]] : [...groupTasks(shown, grouping, descending && sort === grouping)];
+      : grouping === "none" ? [["", shown]] : [...groupTasks(shown, grouping, descending && sort === grouping, idle.query.boardId)];
     // A project's headings in the order its note has them, as its page shows them.
     if (grouping === "section" && idle.query.projectPath) {
       const first = (group: Task[]): number => Math.min(...group.map(task => task.line));
@@ -610,7 +624,9 @@ export class TaskSidebarView extends ItemView {
     }
     for (const [key, group] of groups) {
       const parent = key ? element.createEl("section", { cls: "tm-section" }) : element;
-      const title = /^\d{4}-\d{2}-\d{2}$/.test(key) ? formatDate(key, this.plugin.dateFormat()) : grouping === "source" ? noteGroupName(key, this.plugin.settings.noteGroupLabel) : key;
+      const title = /^\d{4}-\d{2}-\d{2}$/.test(key) ? formatDate(key, this.plugin.dateFormat())
+        : grouping === "source" ? noteGroupName(key, this.plugin.settings.noteGroupLabel)
+        : grouping === "folder" ? folderDisplayLabel(key) : key;
       if (key) parent.createEl("h2", { text: title });
       const list = parent.createDiv({ cls: "tm-task-list", attr: { role: "list", "aria-label": title || idle.label } });
       for (const task of group) this.renderRow(list, task);
@@ -673,8 +689,9 @@ export class TaskSidebarView extends ItemView {
     checkbox.addEventListener("change", () => this.toggle(task, checkbox.checked, task.id === this.draft?.id));
     this.listDrag?.row(row, primary, task);
     const host = this.host() ?? this.note;
+    const tags = this.plugin.settings.hideBoardColumnTags ? stripBoardColumnTags(task.tags) : task.tags ?? [];
     const details = {
-      grouping: "none" as const, dateFormat: this.plugin.dateFormat(), source: task.path, tags: task.tags ?? [],
+      grouping: "none" as const, dateFormat: this.plugin.dateFormat(), source: task.path, tags,
       edit: (property: TaskEditorProperty) => { if (host) void this.edit(host, [task], property); },
       openSource: () => void this.openSource(task)
     };

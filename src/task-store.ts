@@ -19,6 +19,7 @@ import {
   updateTaskInContent
 } from "./markdown";
 import { STATUS_LABELS, draftStatus, isClosedStatus, statusFromLabel } from "./task-status";
+import { columnNameForSlug } from "./boards";
 import type { PlacementOptions } from "./completed-placement";
 import type { ParsedTaskMetadata, Task, TaskDraft, TaskManagerSettings, TaskStatus } from "./types";
 
@@ -576,6 +577,12 @@ function dropLabel(tasks: Task[], group?: ListDropGroup, anchor?: Task): string 
     }
     case "priority": return `Changed priority of ${name}`;
     case "tags": return `Changed tags of ${name}`;
+    case "column": {
+      const target = typeof group.value === "string" && group.value
+        ? columnNameForSlug(group.value, undefined, group.boardId)
+        : "Unassigned";
+      return `Moved ${name} to ${target}`;
+    }
   }
   return group?.destination ? `Moved ${name}` : `Updated ${name}`;
 }

@@ -495,11 +495,11 @@ it("leaves out the sections settings hide, and a group of lists left with none",
   const headings = () => Array.from(container.querySelectorAll(".tm-nav-label")).map(label => label.getAttribute("data-tm-nav-key")!)
     .filter(key => !key.includes(":") || key.startsWith("mode:"));
   view.refresh();
-  expect(headings()).toEqual(["favorites", "mode:inbox", "mode:today", "mode:upcoming", "mode:all", "mode:projects", "tags", "files"]);
+  expect(headings()).toEqual(["favorites", "mode:inbox", "mode:today", "mode:upcoming", "mode:all", "mode:boards", "mode:projects", "tags", "files"]);
   settings.hiddenSidebarSections = ["favorites", "inbox", "upcoming", "tags"];
   view.refresh();
-  expect(headings()).toEqual(["mode:today", "mode:all", "mode:projects", "files"]);
-  settings.hiddenSidebarSections = ["today", "upcoming", "all", "projects"];
+  expect(headings()).toEqual(["mode:today", "mode:all", "mode:boards", "mode:projects", "files"]);
+  settings.hiddenSidebarSections = ["today", "upcoming", "all", "boards", "projects"];
   settings.showFiles = false;
   view.refresh();
   expect(headings()).toEqual(["favorites", "mode:inbox", "tags"]);

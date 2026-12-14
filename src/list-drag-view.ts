@@ -48,6 +48,7 @@ export class ListDragController {
   private original?: Task;
   private busy = false;
   private highlighted?: HTMLElement;
+  private highlightedColumn?: HTMLElement;
   private targets = new Map<HTMLElement, (point: { clientX: number; clientY: number }) => DropIntent>();
   /** Rows by task, to find the dragged set and ancestors when placing the gap. */
   private rows = new Map<string, HTMLElement>();
@@ -95,6 +96,14 @@ export class ListDragController {
   private clear(): void {
     this.highlighted?.removeAttribute("data-drop-position");
     this.highlighted = undefined;
+    this.highlightedColumn?.removeClass("is-column-drop-target");
+    this.highlightedColumn = undefined;
+  }
+  private markColumn(element: HTMLElement | undefined): void {
+    if (this.highlightedColumn === element) return;
+    this.highlightedColumn?.removeClass("is-column-drop-target");
+    this.highlightedColumn = element;
+    element?.addClass("is-column-drop-target");
   }
   private mark(element: HTMLElement, position: string): void {
     this.clear();
@@ -208,6 +217,11 @@ export class ListDragController {
   /** Opens (or moves) the drop gap to where the dragged rows would land; rows slide aside unless `animate` is off. */
   private placeGap(intent: DropIntent | undefined, height: number, doc: Document, animate = true): void {
     const place = intent?.gap;
+    if (intent?.indicator === "column") {
+      this.markColumn(place?.element.closest<HTMLElement>(".tm-kanban-column") ?? undefined);
+    } else {
+      this.markColumn(undefined);
+    }
     if (!place) return;
     // The latest description of the slot decides the drop, even when the gap stays where it is.
     // The grabbed row's own slot is no drop: letting go there puts the row back.
@@ -401,6 +415,12 @@ export class ListDragController {
     const list = (): HTMLElement => element.matches(".tm-task-list") ? element : element.querySelector<HTMLElement>(".tm-task-list") ?? element;
     this.targets.set(element, point => {
       const items = list();
+      if (group.property === "column") {
+        const origin = this.original ? this.rowGroups.get(this.original.id) : undefined;
+        const same = origin?.property === "column" && origin.boardId === group.boardId && origin.value === group.value;
+        if (same) return { indicator: "none" };
+        return { group, indicator: "column", gap: { element: items, where: "end", depth: 0 } };
+      }
       const title = items !== element && !element.closest(".tm-kanban")
         ? Array.from(element.children).find((child): child is HTMLElement => child.instanceOf(HTMLElement) && child.tagName === "H2") : undefined;
       if (title && point.clientY < items.getBoundingClientRect().top) return this.overHeading(title, items, group, point.clientY);
@@ -425,7 +445,11 @@ export class ListDragController {
     this.rows.set(task.id, row);
     this.rowTasks.set(row, task);
     this.rowGroups.set(task.id, group);
-    const handle = primary.createEl("button", { cls: "clickable-icon tm-list-drag-handle", attr: { "aria-label": `Drag ${task.title}`, title: "Drag to reorder; move right to nest under the task above, or left to outdent" } });
+    const isColumn = group?.property === "column";
+    const handle = primary.createEl("button", { cls: "clickable-icon tm-list-drag-handle", attr: {
+      "aria-label": `Drag ${task.title}`,
+      title: isColumn ? "Drag to another column" : "Drag to reorder; move right to nest under the task above, or left to outdent"
+    } });
     setIcon(handle, "grip-vertical");
     primary.prepend(handle);
     row.draggable = true;
@@ -469,7 +493,8 @@ export class ListDragController {
       }
       return { anchor, placement };
     };
-    if (this.reorder) this.targets.set(row, point => {
+    // Board columns do not vertically reorder cards: hovering a card resolves to its column instead.
+    if (this.reorder && !isColumn) this.targets.set(row, point => {
       const result = intent(point);
       return { ...result, group, indicator: result.anchor.id !== task.id ? "outdent" : result.placement, gap: this.gapFor(row, task, result.anchor, result.placement) };
     });
@@ -560,9 +585,12 @@ export class ListDragController {
       const height = sourceRect?.height ?? 0;
       // Above or below is judged by the lifted row's middle, wherever on it the row was grabbed.
       const found = hit({ clientX: point.clientX, clientY: point.clientY - current.offset.y + height / 2 });
-      // The gap marks the drop. Hovering the gap keeps its slot, except that moving left over the grabbed
-      // row's own slot (or where earlier left moves took it) outdents it.
-      if (found && found.element !== this.gap) { this.sideways = false; this.flat = found.target; }
+      // Hovering the same column on a board keeps no active drop target; letting go flies back cleanly.
+      if (found && found.element !== this.gap) {
+        this.sideways = false;
+        this.flat = found.target;
+        if (found.target.indicator === "none") { this.intent = undefined; this.markColumn(undefined); }
+      }
       else if (found && this.sideways) { const beside = this.besideGap(point.clientX); if (beside) this.flat = beside; }
       // Then, wherever the slot is, moving right of where the row was grabbed nests it under the row above.
       if (this.flat) this.placeGap(this.nested(this.flat, point.clientX), height, doc);
@@ -749,14 +777,27 @@ export class ListDragController {
     row.addEventListener("dragover", event => {
       if (!this.taskId || this.busy) return;
       event.preventDefault(); event.stopPropagation();
-      const { anchor, placement } = intent(event);
-      this.mark(row, anchor.id !== task.id ? "outdent" : placement);
+      if (isColumn) {
+        const origin = this.original ? this.rowGroups.get(this.original.id) : undefined;
+        const same = origin?.property === "column" && origin.boardId === group?.boardId && origin.value === group?.value;
+        if (!same) this.markColumn(row.closest<HTMLElement>(".tm-kanban-column") ?? undefined);
+      } else {
+        const { anchor, placement } = intent(event);
+        this.mark(row, anchor.id !== task.id ? "outdent" : placement);
+      }
       if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
     });
     row.addEventListener("dragleave", event => { if (!row.contains(event.relatedTarget as Node | null)) this.clear(); });
     row.addEventListener("drop", event => {
       if (!this.taskId) return;
       event.preventDefault(); event.stopPropagation();
+      if (isColumn) {
+        const origin = this.original ? this.rowGroups.get(this.original.id) : undefined;
+        const same = origin?.property === "column" && origin.boardId === group?.boardId && origin.value === group?.value;
+        if (!same) void this.commit(group);
+        else this.clear();
+        return;
+      }
       const { anchor, placement } = intent(event);
       void this.commit(group, anchor, placement);
     });

@@ -9,6 +9,7 @@ export const SWITCHER_TASK_LIMIT = 5000;
 
 export type SwitcherItem =
   | { kind: "view"; label: string; icon: string; mode: TaskViewMode }
+  | { kind: "board"; label: string; id: string }
   | { kind: "project"; label: string; path: string; status: TaskStatus }
   | { kind: "tag"; label: string; name: string }
   | { kind: "smartList"; label: string; id: string }
@@ -18,7 +19,7 @@ type SwitcherHost = Pick<TaskManagerPlugin, "index" | "settings" | "openTaskView
 
 const VIEWS: Array<[TaskViewMode, string, string]> = [
   ["inbox", "Inbox", "inbox"], ["today", "Today", "calendar-check"],
-  ["upcoming", "Upcoming", "calendar-days"], ["all", "All tasks", "list-checks"], ["projects", "Projects", "target"],
+  ["upcoming", "Upcoming", "calendar-days"], ["all", "All tasks", "list-checks"], ["boards", "Boards", "columns-3"], ["projects", "Projects", "target"],
   ["smartLists", "Smart lists", "list-filter"]
 ];
 
@@ -33,6 +34,7 @@ export function switcherItems(plugin: SwitcherHost, taskLimit = SWITCHER_TASK_LI
   for (const status of [...TASK_STATUSES.filter(status => !isClosedStatus(status)), "done", "cancelled"] as const) {
     for (const project of projects) if (statuses.get(project.path) === status) items.push({ kind: "project", label: project.name, path: project.path, status });
   }
+  for (const board of plugin.settings.boards ?? []) items.push({ kind: "board", label: board.name, id: board.id });
   for (const tag of plugin.index.tagSummaries()) items.push({ kind: "tag", label: tag.name, name: tag.name });
   for (const list of plugin.settings.smartLists) items.push({ kind: "smartList", label: list.name, id: list.id });
   for (const task of plugin.index.query({ mode: "all", showCompleted: false }).slice(0, taskLimit)) {
@@ -41,11 +43,11 @@ export function switcherItems(plugin: SwitcherHost, taskLimit = SWITCHER_TASK_LI
   return items;
 }
 
-const ICONS: Record<Exclude<SwitcherItem["kind"], "view">, string> = { project: "target", tag: "hash", smartList: "list-filter", task: "circle" };
+const ICONS: Record<Exclude<SwitcherItem["kind"], "view">, string> = { board: "columns-3", project: "target", tag: "hash", smartList: "list-filter", task: "circle" };
 
 function kindLabel(item: SwitcherItem): string {
   if (item.kind === "project") return isClosedStatus(item.status) ? `${STATUS_LABELS[item.status]} project` : "Project";
-  return { view: "View", tag: "Tag", smartList: "Smart list", task: "Task" }[item.kind];
+  return { view: "View", board: "Board", tag: "Tag", smartList: "Smart list", task: "Task" }[item.kind];
 }
 
 export class TaskQuickSwitcher extends FuzzySuggestModal<SwitcherItem> {
@@ -86,6 +88,7 @@ export class TaskQuickSwitcher extends FuzzySuggestModal<SwitcherItem> {
     const plugin = this.plugin;
     if (item.kind === "task") { plugin.openEditor({ mode: "all", task: item.task }); return; }
     const opened = item.kind === "view" ? plugin.openTaskView({ mode: item.mode })
+      : item.kind === "board" ? plugin.openTaskView({ mode: "boards", boardId: item.id })
       : item.kind === "project" ? plugin.openProject(item.path)
       : item.kind === "tag" ? plugin.openTag(item.name)
       : plugin.openTaskView({ mode: "smartLists", smartListId: item.id });

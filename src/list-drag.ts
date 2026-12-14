@@ -1,5 +1,6 @@
 import { parseTags } from "./task-tags";
 import { actionDate } from "./date";
+import { assignBoardColumnTags, registeredBoards } from "./boards";
 import { destinationString } from "./structure";
 import { propertyValue } from "./task-properties";
 import { isClosedStatus, statusFromLabel } from "./task-status";
@@ -12,6 +13,10 @@ export interface ListDropGroup {
   destination?: string;
   scheduledDate?: string;
   deadline?: string;
+  /** Board id for `column` drops so the right tag prefix and exclusivity rules apply. */
+  boardId?: string;
+  /** Optional single tag to remove when moving a task away from a tag group. */
+  removeTag?: string;
 }
 /** Groups that are places in notes (a note, or a section of one) rather than property values; a drop's position in them is a position in the note. */
 export function isStructuralGroup(group: ListDropGroup): boolean {
@@ -49,7 +54,44 @@ export function draftForGroup(task: Task, group?: ListDropGroup): TaskDraft {
     case "deadline": draft.deadline = value as string | undefined; if (!value) draft.deadlineTime = undefined; break;
     case "scheduledTime": draft.scheduledTime = value as string | undefined; if (value && !draft.scheduledDate) draft.scheduledDate = group.scheduledDate; break;
     case "deadlineTime": draft.deadlineTime = value as string | undefined; if (value && !draft.deadline) draft.deadline = group.deadline; break;
-    case "tags": draft.tags = parseTags(String(value ?? "")); break;
+    case "tags": {
+      const existing = task.tags ?? [];
+      const targetTags = value ? parseTags(String(value)) : [];
+      if (!targetTags.length) {
+        draft.tags = group.removeTag
+          ? existing.filter(tag => tag.toLocaleLowerCase() !== group.removeTag!.toLocaleLowerCase())
+          : [];
+      } else {
+        const base = group.removeTag
+          ? existing.filter(tag => tag.toLocaleLowerCase() !== group.removeTag!.toLocaleLowerCase())
+          : existing;
+        const seen = new Set(base.map(tag => tag.toLocaleLowerCase()));
+        const next = [...base];
+        for (const tag of targetTags) {
+          if (!seen.has(tag.toLocaleLowerCase())) {
+            seen.add(tag.toLocaleLowerCase());
+            next.push(tag);
+          }
+        }
+        draft.tags = next;
+      }
+      break;
+    }
+    case "column": {
+      const boards = registeredBoards();
+      const board = (group.boardId ? boards.find(item => item.id === group.boardId) : undefined) ?? boards[0];
+      if (!board) break;
+      const slug = typeof value === "string" && value.trim() ? value.trim() : undefined;
+      draft.tags = assignBoardColumnTags(task.tags, board, slug);
+      if (slug && board.completeOnTerminal) {
+        const col = board.columns.find(item => item.slug === slug);
+        if (col?.terminal && !draft.completed) {
+          draft.status = "done";
+          draft.completed = true;
+        }
+      }
+      break;
+    }
     case "priority": draft.priority = value as Task["priority"]; break;
     case "duration": draft.durationMinutes = value as number | undefined; break;
     case "status": {

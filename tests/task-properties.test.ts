@@ -38,7 +38,7 @@ describe("property filters", () => {
     expect(taskMatchesQuery(task, query, "Work.md")).toBe(false);
     expect(taskMatchesQuery({ ...task, status: "done", completed: true }, query, "Inbox.md")).toBe(false);
   });
-  it.each(TASK_PROPERTIES)("supports presence, sorting and grouping for $label", ({ key }) => {
+  it.each(TASK_PROPERTIES.filter(p => p.key !== "column"))("supports presence, sorting and grouping for $label", ({ key }) => {
     expect(matchesFilter(task, filter(key, "has"))).toBe(true);
     expect(matchesFilter(task, filter(key, "missing"))).toBe(false);
     expect(sortTasks([task], key)).toEqual([task]);

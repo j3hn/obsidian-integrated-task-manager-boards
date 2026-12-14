@@ -170,6 +170,7 @@ it("lays the navigation out like Things: coloured lists in groups, counts for In
     [["Favorites", "section", undefined]],
     [["Inbox", "blue", "1"]],
     [["Today", "yellow", "3"], ["Upcoming", "red", undefined], ["All Tasks", "cyan", undefined]],
+    [["Boards", "section", undefined]],
     [["Projects", "section", undefined]], [["Tags", "section", undefined]]
   ]);
   // All Tasks folds its smart lists away from its chevron; they start open.

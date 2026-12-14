@@ -1,6 +1,8 @@
 import { taskTitleLabel } from "./task-title";
 import { completedSectionName, noteGroupName, splitDestination, type NoteHeading } from "./structure";
 import { matchesFilter } from "./task-properties";
+import { folderDisplayLabel, hasFolderFilter, vaultFolderPaths } from "./folder-scope";
+import { stripBoardColumnTags } from "./boards";
 import { projectStatuses, renderProjectProgress } from "./project-progress";
 import { renderProjectHeaderDetails } from "./project-header-details";
 import { renderTaskDetails } from "./task-row-details";
@@ -29,7 +31,7 @@ import { ganttYearStart, GANTT_MAX_SCALE, GANTT_MIN_SCALE, GANTT_ZOOMS, type Gan
 
 const CALENDAR_SCOPES: CalendarScope[] = ["day", "four-day", "week", "month", "year"];
 const GANTT_ZOOM_NAMES = Object.keys(GANTT_ZOOMS) as GanttZoom[];
-import { kanbanColumns, type KanbanColumn } from "./kanban";
+import { boardKanbanColumns, kanbanColumns, type KanbanColumn } from "./kanban";
 import { ListDragController } from "./list-drag-view";
 import { HeadingDragController } from "./heading-drag";
 import { draftForGroup, isStructuralGroup, taskGroupTarget, type ListDropGroup, type ListPlacement } from "./list-drag";
@@ -42,7 +44,7 @@ import { groupTasks, orderTaskTree, sortTasks, taskMatchesQuery } from "./query"
 import { markDropZone, startTaskDrag, type SidebarDrop } from "./sidebar-drop";
 import type TaskManagerPlugin from "./main";
 import type { OpenEditorState } from "./main";
-import type { TaskFilter, Project, SmartList, SmartListScope, Task, TaskEditorPreset, TaskManagerSettings, TaskQuery, TaskViewMode, TaskViewState, TaskSort, TaskGrouping, TaskStatus, TaskProperty } from "./types";
+import type { BoardDefinition, TaskFilter, Project, SmartList, SmartListScope, Task, TaskEditorPreset, TaskManagerSettings, TaskQuery, TaskViewMode, TaskViewState, TaskSort, TaskGrouping, TaskStatus, TaskProperty } from "./types";
 
 export const TASK_MAIN_VIEW = "task-manager-main";
 
@@ -75,7 +77,8 @@ const TITLES: Record<TaskViewMode, string> = {
   all: "All Tasks",
   projects: "Projects",
   tags: "Tags",
-  smartLists: "Smart Lists"
+  smartLists: "Smart Lists",
+  boards: "Boards"
 };
 
 /**
@@ -98,7 +101,7 @@ function projectAsTask(project: Project, tags: string[], today: string, status: 
 function defaultCalendarScope(): CalendarScope { return Platform.isPhone ? "day" : "month"; }
 
 /** What the Projects view's View options filter, sort and group by: the properties a project has. */
-const PROJECT_PROPERTIES: readonly TaskProperty[] = ["status", "priority", "scheduledDate", "deadline", "tags", "title"];
+const PROJECT_PROPERTIES: readonly TaskProperty[] = ["status", "priority", "scheduledDate", "deadline", "tags", "folder", "title"];
 
 /**
  * A page's title, looking as a note's inline title does in the theme: the heading sits at the note text size, so
@@ -130,6 +133,9 @@ export class TaskMainView extends ItemView {
   private calendarAnchor = todayIso();
   private showCompleted = false;
   private smartListVersion?: string;
+  private boardVersion?: string;
+  /** Key of `(inboxPath, folderFilters)` already warned about on capture, so we warn once. */
+  private warnedInboxScope?: string;
   /** View options › Projects (on by default): the view lists the projects it matches among its tasks. */
   private showProjects = true;
   /** The projects the list now shows, by their stand-in task's id. */
@@ -240,7 +246,24 @@ export class TaskMainView extends ItemView {
     if (this.layout !== "calendar") return false;
     if (this.isProjectsView) return false;
     if (this.state.mode === "smartLists" && !this.plugin.settings.smartLists.some(list => list.id === this.state.smartListId)) return false;
+    if (this.state.mode === "boards" && !this.plugin.settings.boards?.some(board => board.id === this.state.boardId)) return false;
     return true;
+  }
+
+  /** The active user-defined board when viewing one (or a smart list scoped to one). */
+  private get activeBoard(): BoardDefinition | undefined {
+    const id = this.state.mode === "boards" ? this.state.boardId
+      : this.smartListScope?.mode === "board" ? this.smartListScope.boardId : undefined;
+    return id ? this.plugin.settings?.boards?.find(board => board.id === id) : undefined;
+  }
+
+  /** Source note path for resolving dynamic tokens like `this folder`. */
+  private get sourceNotePath(): string | undefined {
+    return this.pagePath ?? this.app?.workspace?.getActiveFile?.()?.path;
+  }
+
+  private get hasActiveFolderFilter(): boolean {
+    return hasFolderFilter(this.propertyFilters);
   }
 
   private get taskSourcePath(): string | undefined { return this.state.mode === "tags" ? undefined : this.pagePath; }
@@ -250,11 +273,12 @@ export class TaskMainView extends ItemView {
     // Before its state arrives the view is no particular list yet (it starts as Today).
     if (!this.stateSet) return "Tasks";
     if (this.state.mode === "smartLists" && this.state.smartListId) return this.plugin.settings.smartLists.find(list => list.id === this.state.smartListId)?.name ?? "Smart list not found";
+    if (this.state.mode === "boards" && this.state.boardId) return this.plugin.settings.boards?.find(board => board.id === this.state.boardId)?.name ?? "Board not found";
     if (this.state.mode === "tags" && this.state.tag) return this.state.tag;
     if (this.pagePath) return this.pagePath.replace(/\.md$/i, "").split("/").pop() ?? "Project";
     return TITLES[this.state.mode];
   }
-  getIcon(): string { return this.state.mode === "projects" ? "target" : "circle-check-big"; }
+  getIcon(): string { return this.state.mode === "projects" ? "target" : this.state.mode === "boards" ? "columns-3" : "circle-check-big"; }
   getState(): Record<string, unknown> { return { ...this.state, folded: [...this.folded], layout: this.layout, projectLayout: this.projectLayout, ganttZoom: this.ganttZoom, ganttScale: this.ganttScale, calendar: this.layout === "calendar", calendarScope: this.calendarScope, calendarAnchor: this.calendarAnchor, showProjects: this.showProjects }; }
 
   /** Which view's options this page keeps: a list's, a project's or a tag's (by its note when it has one). Smart lists keep theirs in their own definition. */
@@ -287,18 +311,20 @@ export class TaskMainView extends ItemView {
     });
   }
 
-  /** Which view's layout this page keeps: as for its View options, and a smart list's or the Projects list's too. */
+  /** Which view's layout this page keeps: as for its View options, and a smart list's, board's or the Projects list's too. */
   private get layoutKey(): string | undefined {
     if (this.state.mode === "smartLists") return this.state.smartListId ? `smartList:${this.state.smartListId}` : undefined;
+    if (this.state.mode === "boards") return this.state.boardId ? `board:${this.state.boardId}` : undefined;
     if (this.state.mode === "projects" && !this.pagePath) return "projects";
     return this.optionsKey;
   }
 
-  /** The layout given, else the one the page was left with, else a list. */
+  /** The layout given, else the one the page was left with, else a board's default (kanban) or a list. */
   private restoreLayout(layout?: "list" | "calendar" | "kanban", projectLayout?: "list" | "gantt"): void {
     const key = this.layoutKey;
     const saved = key ? this.plugin.settings?.viewLayouts?.[key] : undefined;
-    this.layout = layout ?? (saved === "calendar" || saved === "kanban" ? saved : "list");
+    const boardDefault = this.state.mode === "boards" && this.activeBoard ? (this.activeBoard.layout ?? "kanban") : "list";
+    this.layout = layout ?? (saved === "calendar" || saved === "kanban" || saved === "list" ? saved : boardDefault);
     this.projectLayout = projectLayout ?? (saved === "gantt" ? "gantt" : "list");
   }
 
@@ -355,7 +381,7 @@ export class TaskMainView extends ItemView {
     const ganttAnchor = typeof state.ganttAnchor === "string" && /^\d{4}-\d{2}-\d{2}$/.test(state.ganttAnchor) && parseDateExpression(state.ganttAnchor) ? state.ganttAnchor : undefined;
     if (CALENDAR_SCOPES.includes(state.calendarScope as CalendarScope)) this.calendarScope = state.calendarScope as CalendarScope;
     if (typeof state.calendarAnchor === "string" && /^\d{4}-\d{2}-\d{2}$/.test(state.calendarAnchor) && parseDateExpression(state.calendarAnchor)) this.calendarAnchor = state.calendarAnchor;
-    const newPage = this.state.mode !== mode || this.state.projectPath !== state.projectPath || this.state.pagePath !== state.pagePath || this.state.tag !== state.tag || this.state.smartListId !== state.smartListId;
+    const newPage = this.state.mode !== mode || this.state.projectPath !== state.projectPath || this.state.pagePath !== state.pagePath || this.state.tag !== state.tag || this.state.smartListId !== state.smartListId || this.state.boardId !== state.boardId;
     // The Gantt opens at the start of the year (for an overview of it) unless sent somewhere; it keeps its place only
     // while the page stays open.
     if (ganttAnchor) this.ganttAnchor = ganttAnchor;
@@ -369,6 +395,8 @@ export class TaskMainView extends ItemView {
       // A new page, not the first one this view opens with (a new view is recorded as it replaces the last).
       if (this.stateSet && result) result.history = true;
       this.smartListVersion = undefined;
+      this.boardVersion = undefined;
+      this.warnedInboxScope = undefined;
       this.selection.clear();
       this.filtersExpanded = false;
       this.listRows.clear();
@@ -377,6 +405,7 @@ export class TaskMainView extends ItemView {
     if (Array.isArray(state.folded)) this.folded = new Set(state.folded.filter((key): key is string => typeof key === "string"));
     if (typeof mode === "string" && mode in TITLES) this.state.mode = mode as TaskViewMode;
     this.state.smartListId = typeof state.smartListId === "string" ? state.smartListId : undefined;
+    this.state.boardId = typeof state.boardId === "string" ? state.boardId : undefined;
     this.state.tag = typeof state.tag === "string" && state.tag ? state.tag : undefined;
     this.state.pagePath = typeof state.pagePath === "string" ? state.pagePath : undefined;
     this.state.markdownState = state.markdownState && typeof state.markdownState === "object" ? state.markdownState as Record<string, unknown> : undefined;
@@ -585,6 +614,19 @@ export class TaskMainView extends ItemView {
         this.selection.clear();
       }
     }
+    if (this.state.mode === "boards" && this.state.boardId) {
+      const board = this.plugin.settings.boards?.find(item => item.id === this.state.boardId);
+      const version = JSON.stringify(board);
+      if (board && version !== this.boardVersion) {
+        this.boardVersion = version;
+        this.propertyFilters = cloneTaskFilters(board.filter ?? []);
+        this.sort = board.sort ?? "date";
+        this.descending = board.descending ?? false;
+        this.grouping = board.grouping ?? "column";
+        this.showProjects = true;
+        this.selection.clear();
+      }
+    }
     container.empty();
     this.resetRows();
     this.taskResults = undefined;
@@ -607,6 +649,15 @@ export class TaskMainView extends ItemView {
     }
     if (this.state.mode === "smartLists" && !this.plugin.settings.smartLists.some(list => list.id === this.state.smartListId)) {
       container.createDiv({ cls: "tm-empty", text: "This smart list no longer exists." });
+      return;
+    }
+    if (this.state.mode === "boards" && !this.state.boardId) {
+      container.classList.remove("is-calendar-view", "is-kanban-view");
+      this.renderBoards(container);
+      return;
+    }
+    if (this.state.mode === "boards" && !this.plugin.settings.boards?.some(board => board.id === this.state.boardId)) {
+      container.createDiv({ cls: "tm-empty", text: "This board no longer exists." });
       return;
     }
     this.renderHeader(container);
@@ -644,7 +695,7 @@ export class TaskMainView extends ItemView {
   private get defaults(): { mode: TaskViewMode; path?: string } {
     const scope = this.smartListScope;
     if (!scope) return { mode: this.state.mode, path: this.taskSourcePath };
-    return scope.mode === "project" ? { mode: "all", path: scope.path } : scope.mode === "tag" ? { mode: "tags" } : { mode: scope.mode };
+    return scope.mode === "project" ? { mode: "all", path: scope.path } : scope.mode === "tag" ? { mode: "tags" } : scope.mode === "board" ? { mode: "boards" } : { mode: scope.mode };
   }
 
   /** What the view lists: its own tasks, or a smart list's, within the view it was made from. */
@@ -656,6 +707,8 @@ export class TaskMainView extends ItemView {
       mode: path ? "project" : this.layout === "calendar" && (mode === "today" || mode === "upcoming") ? "all" : mode,
       showCompleted: this.showsCompleted,
       projectPath: path,
+      sourcePath: this.sourceNotePath,
+      boardId: this.activeBoard?.id,
       tag: scope?.mode === "tag" ? scope.tag : tags && !this.pagePath ? this.state.tag : undefined,
       tagPath: scope?.mode === "tag" ? scope.path : tags ? this.pagePath : undefined,
       filters: this.propertyFilters,
@@ -731,7 +784,7 @@ export class TaskMainView extends ItemView {
     // A new task's card shows where the task would go, among the rest.
     const entry = this.newTaskEntry?.host === "card" ? [this.newTaskEntry.task] : [];
     // The Projects view lists projects alone.
-    const tasks = sortTasks(this.isProjectsView ? this.projectItems(query) : [...this.plugin.index.query(query), ...this.projectItems(query), ...entry], this.sort, this.descending);
+    const tasks = sortTasks(this.isProjectsView ? this.projectItems(query) : [...this.plugin.index.query(query), ...this.projectItems(query), ...entry], this.sort, this.descending, this.activeBoard?.id);
     if (this.isGantt) { this.renderProjectGantt(container, tasks); return; }
     this.selection.retain(tasks);
     // In the calendar, its days and hours take them instead; the Projects view takes no tasks.
@@ -811,6 +864,10 @@ export class TaskMainView extends ItemView {
   }
 
   private renderTaskLayouts(container: HTMLElement, tasks: Task[]): void {
+    // When a folder filter is active and projects are shown, quietly note that project progress still counts every task in the project.
+    if (this.hasActiveFolderFilter && this.shownProjects.size > 0 && this.layout !== "calendar") {
+      container.createDiv({ cls: "tm-folder-scope-hint", text: "Project progress includes all tasks in each project, including outside the folder filter." });
+    }
     if (this.layout === "calendar") {
       // Today's calendar is today's hours alone: no date, buttons or scopes above them, and the period never changes.
       const today = this.state.mode === "today" && !this.pagePath;
@@ -877,12 +934,16 @@ export class TaskMainView extends ItemView {
     }
     if (this.grouping !== "default") {
       // Grouped by the property the list is sorted on, a descending sort also turns the groups around.
-      for (const [key, group] of groupTasks(tasks, this.grouping, this.descending && this.sort === this.grouping)) {
+      for (const [key, group] of groupTasks(tasks, this.grouping, this.descending && this.sort === this.grouping, this.activeBoard?.id)) {
         // Date groupings are keyed by ISO date; show them in the user's format.
         const title = ["date", "scheduledDate", "deadline"].includes(this.grouping) && /^\d{4}-\d{2}-\d{2}$/.test(key)
           ? formatDate(key, this.plugin.dateFormat())
-          : this.grouping === "source" ? noteGroupName(key, this.plugin.settings.noteGroupLabel) : key;
-        this.renderSection(container, title, group, undefined, taskGroupTarget(this.grouping, group[0]));
+          : this.grouping === "source" ? noteGroupName(key, this.plugin.settings.noteGroupLabel)
+          : this.grouping === "folder" ? folderDisplayLabel(key) : key;
+        const target = this.grouping === "column" && this.activeBoard
+          ? { property: "column" as const, value: this.activeBoard.columns.find(c => c.name === key)?.slug, boardId: this.activeBoard.id }
+          : taskGroupTarget(this.grouping, group[0]);
+        this.renderSection(container, title, group, undefined, target);
       }
       return;
     }
@@ -921,11 +982,13 @@ export class TaskMainView extends ItemView {
    */
   private kanbanColumns(tasks: Task[]): KanbanColumn[] {
     const defaults = this.defaults;
-    // Projects go by their status.
-    const grouping = this.isProjectsView && this.grouping === "default" ? "status" : this.grouping;
+    // Projects go by their status; user-defined boards default to their column registry.
+    const grouping = this.isProjectsView && this.grouping === "default" ? "status"
+      : this.activeBoard && this.grouping === "default" ? "column" : this.grouping;
+    if (grouping === "column" && this.activeBoard) return boardKanbanColumns(tasks, this.activeBoard);
     if (grouping === "status" || grouping === "priority") return this.valueColumns(tasks, grouping);
     if (defaults.path && (grouping === "default" || grouping === "section")) return this.noteColumns(defaults.path, tasks);
-    if (grouping !== "default") return kanbanColumns(tasks, grouping);
+    if (grouping !== "default") return kanbanColumns(tasks, grouping, this.activeBoard);
     if (defaults.mode === "today") {
       const today = todayIso();
       // Overdue shows only with something overdue.
@@ -980,12 +1043,23 @@ export class TaskMainView extends ItemView {
     const drag = path && columns.filter(column => column.heading).length > 1 ? this.headingDragFor(path, "x", this.visibleHeadings(path, tasks).hidden) : undefined;
     for (const column of columns) {
       // Overdue reads as an alert, as its group does in a list.
-      const section = board.createEl("section", { cls: `tm-kanban-column${column.alert ? " is-alert" : ""}`, attr: { "data-tm-scroll-key": `kanban:${column.title}` } });
-      const header = section.createDiv({ cls: "tm-kanban-column-header" });
+      const section = board.createEl("section", { cls: `tm-kanban-column${column.alert ? " is-alert" : ""}${column.isBoardColumn ? " tm-board-column" : ""}${column.terminal ? " is-terminal" : ""}`, attr: { "data-tm-scroll-key": `kanban:${column.title}` } });
+      if (column.color) section.style.setProperty("--tm-board-col-color", column.color);
+      const header = section.createDiv({ cls: `tm-kanban-column-header${column.overWip ? " is-over-wip" : ""}` });
+      if (column.color) header.createSpan({ cls: "tm-board-col-dot", attr: { "aria-hidden": "true" } });
       // Date columns are keyed by ISO date; show them in the user's format (Overdue and Today keep their names).
       const title = column.target?.property && ["date", "scheduledDate", "deadline"].includes(column.target.property) && /^\d{4}-\d{2}-\d{2}$/.test(column.title)
-        ? formatDate(column.title, this.plugin.dateFormat()) : column.target?.property === "source" ? noteGroupName(column.title, this.plugin.settings.noteGroupLabel) : column.title;
+        ? formatDate(column.title, this.plugin.dateFormat())
+        : column.target?.property === "source" ? noteGroupName(column.title, this.plugin.settings.noteGroupLabel)
+        : column.target?.property === "folder" ? folderDisplayLabel(column.title) : column.title;
       header.createEl("h2", { text: title });
+      if (column.isBoardColumn) {
+        header.createSpan({
+          cls: `tm-kanban-column-count${column.overWip ? " is-over-wip" : ""}`,
+          text: column.wipLimit ? `${column.tasks.length}/${column.wipLimit}` : String(column.tasks.length),
+          attr: { title: column.wipLimit ? `${column.tasks.length} of ${column.wipLimit} WIP limit${column.overWip ? " (over limit)" : ""}` : `${column.tasks.length} tasks` }
+        });
+      }
       if (column.heading) drag?.add(section, header, column.heading);
       this.renderGroupAddButton(header, title, column.target);
       if (column.target) { this.listDrag?.group(section, column.target); this.addMoveTarget(title, column.target); }
@@ -1051,6 +1125,12 @@ export class TaskMainView extends ItemView {
       setIcon(more, "more-horizontal");
       more.addEventListener("click", event => { event.stopPropagation(); this.openSmartListMenu(smartList, more); });
     }
+    const board = this.state.mode === "boards" ? this.activeBoard : undefined;
+    if (board) {
+      const more = titleRow.createEl("button", { cls: "clickable-icon tm-title-more", attr: { type: "button", "aria-label": "Board actions", title: "Board actions", "aria-haspopup": "menu", "data-tm-focus-key": "board-actions" } });
+      setIcon(more, "more-horizontal");
+      more.addEventListener("click", event => { event.stopPropagation(); this.openBoardMenu(board, more); });
+    }
     this.headerMetadata = heading.createDiv({ cls: "tm-task-metadata tm-project-metadata tm-project-header-metadata" });
 
     // A project's description, in a card under the whole header.
@@ -1072,12 +1152,29 @@ export class TaskMainView extends ItemView {
   newTask(preset?: TaskEditorPreset): void {
     // The Projects view makes projects.
     if (this.isProjectsView) { this.plugin.openProjectCreator(); return; }
+    this.warnIfInboxOutsideFolderScope(preset);
     const state = preset ? { ...this.state, preset } : this.state;
     if (this.detailsInSidebar) { void this.startNewTask(state, "sidebar"); return; }
     // Lists and boards show a card in place; the calendar has no room for one.
-    const list = this.layout !== "calendar" && !this.propertyFilters.length && (Boolean(this.taskSourcePath) || ["inbox", "today", "upcoming", "all", "tags"].includes(this.state.mode));
+    const list = this.layout !== "calendar" && !this.propertyFilters.length && (Boolean(this.taskSourcePath) || ["inbox", "today", "upcoming", "all", "tags", "boards"].includes(this.state.mode));
     if (this.plugin.settings.style === "things" && list) void this.startNewTask(state, "card");
     else this.plugin.openEditor(state);
+  }
+
+  /** Warn once when capturing a task whose destination note (e.g. Inbox) lies outside an active folder filter. */
+  private warnIfInboxOutsideFolderScope(preset?: TaskEditorPreset): void {
+    const folderFilters = this.propertyFilters.filter(filter => filter.property === "folder");
+    if (!folderFilters.length) return;
+    const rawDest = preset?.destination ?? this.taskSourcePath ?? this.plugin.settings.inboxPath;
+    const destPath = splitDestination(rawDest).path;
+    const probe = { path: destPath } as Task;
+    const context = { sourcePath: this.sourceNotePath };
+    const inScope = folderFilters.every(filter => matchesFilter(probe, filter, context));
+    if (inScope) return;
+    const key = `${destPath}|${JSON.stringify(folderFilters)}`;
+    if (this.warnedInboxScope === key) return;
+    this.warnedInboxScope = key;
+    new Notice(`Inbox note “${destPath}” is outside the active folder filter; captured tasks won't appear in this view unless saved inside the folder scope.`);
   }
 
   /**
@@ -1262,6 +1359,47 @@ export class TaskMainView extends ItemView {
     });
   }
 
+  private openBoardMenu(board: BoardDefinition, anchor: HTMLElement): void {
+    const rect = anchor.getBoundingClientRect();
+    anchor.setAttribute("aria-expanded", "true");
+    openActionMenu({
+      doc: anchor.ownerDocument, at: { x: rect.left, y: rect.bottom + 4 }, label: "Board actions", returnFocus: anchor, anchor,
+      onClose: () => anchor.setAttribute("aria-expanded", "false"),
+      entries: [
+        { kind: "item", label: "Edit board", icon: "sliders-horizontal", key: "e", run: () => this.plugin.openBoardEditor(board) },
+        { kind: "item", label: "Update view options", icon: "refresh-cw", key: "u", run: () => this.updateBoardOptions(board) },
+        { kind: "item", label: "Repair board tags", icon: "wrench", run: () => void this.plugin.repairBoardTags() },
+        { kind: "separator" },
+        { kind: "item", label: "Delete board", icon: "trash-2", danger: true, run: () => this.confirmDeleteBoard(board) }
+      ]
+    });
+  }
+
+  private boardAsShown(board: BoardDefinition): BoardDefinition {
+    return {
+      ...board,
+      filter: this.propertyFilters.length ? cloneTaskFilters(this.propertyFilters) : undefined,
+      sort: this.sort,
+      descending: this.descending || undefined,
+      grouping: this.grouping,
+      layout: this.layout
+    };
+  }
+
+  private updateBoardOptions(board: BoardDefinition): void {
+    const next = this.boardAsShown(board);
+    if (JSON.stringify(next) === JSON.stringify(board)) { new Notice(`“${board.name}” already has these view options`); return; }
+    void this.plugin.saveBoard(next).then(() => new Notice(`Updated “${board.name}” with the current view options`))
+      .catch((cause: unknown) => { new Notice(cause instanceof Error ? cause.message : "Could not save the board."); });
+  }
+
+  private confirmDeleteBoard(board: BoardDefinition): void {
+    openConfirm(this.app, {
+      title: `Delete “${board.name}”?`, message: "Its board settings are removed. Your tasks and their tags are not changed.", confirm: "Delete board", danger: true,
+      run: () => void this.plugin.deleteBoard(board.id).catch((cause: unknown) => { new Notice(cause instanceof Error ? cause.message : "Could not delete the board."); })
+    });
+  }
+
   /** A project property's popover beside `anchor` (by default what has focus), as its menu opens them. */
   private openProjectProperty(project: Project, property: keyof ProjectDraft, anchor = this.popoverAnchor() ?? this.content, beside = false, done?: () => void): void {
     if (anchor) openProjectProperty(this.plugin, project, property, anchor, beside, done);
@@ -1281,6 +1419,9 @@ export class TaskMainView extends ItemView {
     else metadata.style.removeProperty("--tm-project-color");
     renderProjectHeaderDetails(metadata, project, property => this.openProjectProperty(project, property), this.plugin.dateFormat(), undefined, undefined, this.plugin.settings.style === "things");
     renderProjectProgress(metadata, project);
+    if (this.hasActiveFolderFilter) {
+      metadata.createSpan({ cls: "tm-folder-scope-hint", text: "(includes tasks outside folder filter)" });
+    }
   }
 
   /** The project page's description card; hidden without one, and left alone while it is being edited. */
@@ -1375,6 +1516,7 @@ export class TaskMainView extends ItemView {
   private defaultGroupLabel(): string {
     if (this.isProjectsView) return "Status";
     if (this.layout === "calendar") return "None";
+    if (this.activeBoard) return "Column";
     const { mode, path } = this.defaults;
     if (path) return "Heading";
     if (mode === "today") return "Overdue and today";
@@ -1435,11 +1577,26 @@ export class TaskMainView extends ItemView {
       },
       // Read lazily: the panel outlives task changes, so choices must reflect the current tasks (or projects).
       tasks: () => this.isProjectsView ? this.allProjectItems() : this.plugin.index.allTasks(),
+      folders: () => vaultFolderPaths(this.app, this.plugin.index.allTasks()),
+      hasSourceNote: () => Boolean(this.sourceNotePath),
+      boardId: () => this.activeBoard?.id,
       ...this.isProjectsView ? { properties: PROJECT_PROPERTIES } : {},
       expanded: () => this.filtersExpanded,
       setExpanded: open => { this.filtersExpanded = open; },
-      // A smart list already is one: its options save into it instead. Smart lists list tasks, not projects.
-      ...this.isProjectsView ? {} : (this.state.mode !== "smartLists" ? { convert: (anchor: HTMLElement) => this.convertToSmartList(anchor) } : {
+      // A smart list already is one: its options save into it instead. Boards save into their definition too.
+      ...this.isProjectsView ? {} : (this.state.mode === "boards" && this.activeBoard ? {
+        convert: (anchor: HTMLElement) => this.convertToSmartList(anchor),
+        updateBoard: {
+          changed: () => {
+            const board = this.activeBoard;
+            return Boolean(board) && JSON.stringify(this.boardAsShown(board!)) !== JSON.stringify(board);
+          },
+          save: () => {
+            const board = this.activeBoard;
+            if (board) this.updateBoardOptions(board);
+          }
+        }
+      } : this.state.mode !== "smartLists" ? { convert: (anchor: HTMLElement) => this.convertToSmartList(anchor) } : {
         updateSmartList: {
           changed: () => {
             const list = this.plugin.settings.smartLists.find(item => item.id === this.state.smartListId);
@@ -1461,6 +1618,7 @@ export class TaskMainView extends ItemView {
   private convertToSmartList(anchor: HTMLElement): void {
     const { mode, tag } = this.state;
     const scope: SmartListScope | undefined = mode === "tags" ? this.pagePath ? { mode: "tag", path: this.pagePath } : tag ? { mode: "tag", tag } : undefined
+      : mode === "boards" && this.state.boardId ? { mode: "board", boardId: this.state.boardId }
       : this.pagePath ? { mode: "project", path: this.pagePath }
       : mode === "inbox" || mode === "today" || mode === "upcoming" ? { mode } : undefined;
     openChoicePopover({
@@ -1490,6 +1648,33 @@ export class TaskMainView extends ItemView {
       const primary = content.createDiv({ cls: "tm-task-primary" });
       primary.createEl("button", { cls: "tm-task-title", text: list.name, attr: { title: list.name } })
         .addEventListener("click", () => void this.plugin.openTaskView({ mode: "smartLists", smartListId: list.id }));
+    }
+  }
+
+  private renderBoards(container: HTMLElement): void {
+    const header = container.createDiv({ cls: "tm-view-header" });
+    const titleGroup = header.createDiv({ cls: "tm-title-group" });
+    const titleRow = titleGroup.createDiv({ cls: "tm-title-row" });
+    pageTitle(titleRow, "Boards");
+    const addBtn = titleRow.createEl("button", { cls: "mod-cta tm-board-new-btn", text: "New board", attr: { type: "button" } });
+    addBtn.addEventListener("click", () => this.plugin.openBoardEditor());
+    const boards = this.plugin.settings.boards ?? [];
+    if (!boards.length) {
+      container.createDiv({ cls: "tm-empty", text: "No boards yet. Create a board to organise tasks into named, tag-backed columns without moving lines in your notes." });
+      return;
+    }
+    const entries = container.createDiv({ cls: "tm-task-list", attr: { role: "list" } });
+    for (const board of boards) {
+      const row = entries.createDiv({ cls: "tm-task-row tm-project-row is-single-line", attr: { role: "listitem" } });
+      const icon = row.createSpan({ cls: "tm-project-icon" });
+      setIcon(icon, "columns-3");
+      const content = row.createDiv({ cls: "tm-task-content" });
+      const primary = content.createDiv({ cls: "tm-task-primary" });
+      primary.createEl("button", { cls: "tm-task-title", text: board.name, attr: { title: `${board.name} (#${board.tagPrefix}/*)` } })
+        .addEventListener("click", () => void this.plugin.openTaskView({ mode: "boards", boardId: board.id }));
+      const editBtn = primary.createEl("button", { cls: "clickable-icon", attr: { type: "button", "aria-label": `Edit ${board.name}`, title: "Edit board" } });
+      setIcon(editBtn, "sliders-horizontal");
+      editBtn.addEventListener("click", event => { event.stopPropagation(); this.plugin.openBoardEditor(board); });
     }
   }
 
@@ -1541,6 +1726,10 @@ export class TaskMainView extends ItemView {
   private async dropProject(project: Project, group?: ListDropGroup, anchor?: Task, placement?: ListPlacement): Promise<void> {
     const item = this.projectTasks.get(`project:${project.path}`);
     const property = group?.property;
+    if (property === "column") {
+      new Notice("Projects don't move between board columns.");
+      return;
+    }
     const value = group?.value;
     // A group of the value the project has already (dropped where it was, or beside a project there) is no change.
     const moved = property !== undefined && item !== undefined && value !== taskGroupTarget(property, item).value;
@@ -1782,6 +1971,11 @@ export class TaskMainView extends ItemView {
         const current = this.plugin.index.taskById(task.id);
         if (!current || current.raw !== task.raw) throw new Error("Task changed while dragging. Refresh and try again.");
       }
+      // Board columns never reorder lines and never switch sort to `source`; edits only the column tag on each task's line.
+      if (group?.property === "column") {
+        originalAnchor = undefined;
+        placement = undefined;
+      }
       // A board column for a property value takes the task at its own place in its note; a column for a
       // note or section is a place in the note, so the drop's position there is kept.
       if (this.layout === "kanban" && group && !isStructuralGroup(group) && selected.some(task => {
@@ -1909,6 +2103,13 @@ export class TaskMainView extends ItemView {
       pickDate: anchor => void this.editors.date(tasks, "scheduledDate", anchor, true, () => menu.close()),
       setPriority: priority => void this.commit(() => this.plugin.store.bulkUpdate(tasks.filter(item => item.priority !== priority), { priority })),
       submenus: [
+        ...(this.activeBoard || this.plugin.settings.boards?.length ? [{
+          label: "Column", icon: "columns-3", key: "m",
+          open: (anchor: HTMLElement) => {
+            const board = this.activeBoard ?? this.plugin.settings.boards[0];
+            if (board) this.editors.column(tasks, anchor, board, true, () => menu.close());
+          }
+        }] : []),
         { label: "Project", icon: "folder-input", key: "g", open: anchor => this.editors.project(tasks, anchor, true, () => menu.close()) },
         { label: "Deadline", icon: "flag", key: "D", open: anchor => void this.editors.date(tasks, "deadline", anchor, true, () => menu.close()) },
         { label: "Tags", icon: "tag", key: "t", open: anchor => this.editors.tags(tasks, anchor, true) },
@@ -2233,6 +2434,8 @@ export class TaskMainView extends ItemView {
 
   /** Keyboard counterpart of drag: Alt+Up/Down reorder among siblings, Alt+Right nests, Alt+Left outdents. */
   private moveWithKeyboard(task: Task, row: HTMLElement, key: string, target?: ListDropGroup): void {
+    // Board columns follow the view's sort; no vertical reorder in v1.
+    if (target?.property === "column") return;
     const siblings = Array.from(row.parentElement?.children ?? [])
       .map(element => this.taskForRow(element as HTMLElement))
       .filter((item): item is Task => Boolean(item) && item!.parentId === task.parentId);
@@ -2381,9 +2584,10 @@ export class TaskMainView extends ItemView {
     fold.addEventListener("click", event => { event.stopPropagation(); this.toggleFold(key); });
   }
 
-  /** A task page or tag list leaves out the tag it is showing. */
+  /** A task page or tag list leaves out the tag it is showing, and strips reserved column tags when configured. */
   private rowTags(task: Task): string[] {
-    return (task.tags ?? []).filter(tag => {
+    const base = this.plugin.settings.hideBoardColumnTags ? stripBoardColumnTags(task.tags) : (task.tags ?? []);
+    return base.filter(tag => {
       if (this.state.mode !== "tags") return true;
       return this.pagePath ? this.app.metadataCache.getFirstLinkpathDest(tag, task.path)?.path !== this.pagePath : tag !== this.state.tag;
     });

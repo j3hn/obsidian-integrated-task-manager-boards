@@ -25,6 +25,7 @@ const NAV_GROUPS: NavEntry[][] = [
 ];
 /** The icon and colour a smart list and a tag show, here and wherever else the sidebar's lists are named. */
 export const SMART_LIST_GLYPH = { icon: "list-filter", color: "orange" } as const;
+export const BOARD_GLYPH = { icon: "columns-3", color: "purple" } as const;
 export const TAG_GLYPH = { icon: "hash", color: "muted" } as const;
 
 /** A list's icon and colour as the sidebar draws it: Today's icon follows the style, a star in Things and a calendar in Griply. */
@@ -35,9 +36,10 @@ export function listGlyph(mode: TaskViewMode, style: TaskManagerSettings["style"
 
 /** What folds away from a chevron: Favorites, smart lists under All Tasks, and the sections below the lists (each a
  * heading over its items). */
-type NavSection = "favorites" | "smartLists" | "projects" | "tags" | "files";
-/** The sections below the lists. The Projects heading opens the Projects view; the Tags heading only folds its tags. */
-const NAV_SECTIONS: Array<{ section: "projects" | "tags"; label: string; icon: string; open?: TaskViewMode }> = [
+type NavSection = "favorites" | "smartLists" | "boards" | "projects" | "tags" | "files";
+/** The sections below the lists. The Boards and Projects headings open their views; the Tags heading only folds its tags. */
+const NAV_SECTIONS: Array<{ section: "boards" | "projects" | "tags"; label: string; icon: string; open?: TaskViewMode }> = [
+  { section: "boards", label: "Boards", icon: "columns-3", open: "boards" },
   { section: "projects", label: "Projects", icon: "square-chart-gantt", open: "projects" },
   { section: "tags", label: "Tags", icon: "tag" }
 ];
@@ -86,7 +88,7 @@ interface DragManager {
   dragFile(event: DragEvent, file: TFile, source?: string): Draggable;
   dragFolder(event: DragEvent, folder: TFolder, source?: string): Draggable;
 }
-const NAV_MODES = new Set<TaskViewMode>([...NAV_GROUPS.flat().map(entry => entry.mode), "projects", "tags"]);
+const NAV_MODES = new Set<TaskViewMode>([...NAV_GROUPS.flat().map(entry => entry.mode), "boards", "projects", "tags"]);
 
 /** A row's icon, its colour, its count of open tasks, and whether what it folds is open (for a row whose click folds). */
 interface NavItemOptions { icon?: string; color?: string; count?: number; expanded?: boolean }
@@ -113,6 +115,7 @@ type NavItem =
   | { kind: "favorite"; key: string }
   | { kind: "list"; mode: TaskViewMode }
   | { kind: "smartList"; id: string }
+  | { kind: "board"; id: string }
   | { kind: "tag"; name: string }
   | { kind: "project"; drawn: NavProjectRow; rows: NavProjectRow[]; place: (dragged: NavProjectRow, drop: ProjectDrop) => Promise<void> }
   | { kind: "file"; file: TFile | TFolder; depth: number; scope: FileScope }
@@ -154,9 +157,10 @@ export class TaskNavigationView extends ItemView {
   private activeMode?: TaskViewMode = "today";
   private activeTag?: string;
   private activeSmartList?: string;
+  private activeBoard?: string;
   private activeProject?: string;
-  /** Sections shown open; Things lists its projects, so Favorites, smart lists and projects start open. */
-  private expanded = new Set<NavSection>(["favorites", "smartLists", "projects", "files"]);
+  /** Sections shown open; Things lists its projects, so Favorites, smart lists, boards and projects start open. */
+  private expanded = new Set<NavSection>(["favorites", "smartLists", "boards", "projects", "files"]);
   /** Parent projects whose subprojects are folded away. */
   private foldedProjects = new Set<string>();
   /** Folders shown open in the file tree; kept with the sidebar's layout. */
@@ -290,12 +294,13 @@ export class TaskNavigationView extends ItemView {
     if (this.releaseTimer !== undefined) this.containerEl.win.clearTimeout(this.releaseTimer);
     this.releaseTimer = undefined;
   }
-  setActive(mode: TaskViewMode, tag?: string, project?: string, smartListId?: string): void {
+  setActive(mode: TaskViewMode, tag?: string, project?: string, smartListId?: string, boardId?: string): void {
     this.activeSmartList = smartListId;
+    this.activeBoard = boardId;
     this.activeMode = mode; this.activeTag = tag; this.activeProject = project;
     // The section holding the open item unfolds, so it shows; then the list is drawn again. Otherwise only the
     // rows that were and are now open change.
-    const section: NavSection | undefined = smartListId ? "smartLists" : tag ? "tags" : project ? "projects" : undefined;
+    const section: NavSection | undefined = smartListId ? "smartLists" : boardId ? "boards" : tag ? "tags" : project ? "projects" : undefined;
     const unfolds = section !== undefined && !this.expanded.has(section);
     if (section) this.expanded.add(section);
     if (unfolds || this.hidesActiveProject() || !this.labels.length) this.render();
@@ -349,6 +354,7 @@ export class TaskNavigationView extends ItemView {
     const [kind, value] = [bare.slice(0, colon), bare.slice(colon + 1)];
     if (kind === "mode") return this.listActive(value as TaskViewMode);
     if (kind === "list") return this.activeSmartList === value;
+    if (kind === "board") return this.activeBoard === value;
     if (kind === "project") return this.activeProject === value;
     if (kind === "tag") return this.activeTag === value;
     if (kind === "file") return this.activeFile === value;
@@ -367,11 +373,13 @@ export class TaskNavigationView extends ItemView {
     const text = (value: unknown): string | undefined => typeof value === "string" ? value : undefined;
     const mode = NAV_MODES.has(state.mode as TaskViewMode) ? state.mode as TaskViewMode : state.mode === "smartLists" ? "smartLists" : undefined;
     if (!mode) return;
-    const [tag, project, smartList] = mode === "smartLists" ? [undefined, undefined, text(state.smartListId)]
-      : [text(state.tag), mode === "tags" ? undefined : text(state.pagePath) ?? text(state.projectPath), undefined];
+    const [tag, project, smartList, board] = mode === "smartLists" ? [undefined, undefined, text(state.smartListId), undefined]
+      : mode === "boards" ? [undefined, undefined, undefined, text(state.boardId)]
+      : [text(state.tag), mode === "tags" ? undefined : text(state.pagePath) ?? text(state.projectPath), undefined, undefined];
     // Already marked (a list opened from here is marked as it opens): nothing to redraw.
-    if (mode === this.activeMode && tag === this.activeTag && project === this.activeProject && smartList === this.activeSmartList) return;
+    if (mode === this.activeMode && tag === this.activeTag && project === this.activeProject && smartList === this.activeSmartList && board === this.activeBoard) return;
     if (mode === "smartLists") this.setActive(mode, undefined, undefined, smartList);
+    else if (mode === "boards") this.setActive(mode, undefined, undefined, undefined, board);
     else this.setActive(mode, tag, project);
   }
 
@@ -380,9 +388,9 @@ export class TaskNavigationView extends ItemView {
     const index = this.plugin.index;
     const tag = path && !index.isProject(path) ? index.tagForPath(path) : undefined;
     const [mode, project] = path && index.isProject(path) ? ["projects", path] as const : tag ? ["tags", undefined] as const : [undefined, undefined];
-    if (mode === this.activeMode && tag === this.activeTag && project === this.activeProject && !this.activeSmartList) return;
+    if (mode === this.activeMode && tag === this.activeTag && project === this.activeProject && !this.activeSmartList && !this.activeBoard) return;
     if (mode) { this.setActive(mode, tag, project); return; }
-    this.activeMode = this.activeTag = this.activeProject = this.activeSmartList = undefined;
+    this.activeMode = this.activeTag = this.activeProject = this.activeSmartList = this.activeBoard = undefined;
     this.markActive();
   }
 
@@ -569,7 +577,14 @@ export class TaskNavigationView extends ItemView {
       if (open) heading.addEventListener("contextmenu", event => this.openItemMenu(event, `mode:${open}`));
       if (!this.folder(heading, section, label)) { group.addClass("is-folded"); continue; }
       const children = group.createDiv({ cls: "tree-item-children nav-folder-children tm-nav-children" });
-      if (section === "projects") {
+      if (section === "boards") {
+        const boards = this.settings.boards ?? [];
+        for (const board of boards) {
+          const row = this.boardRow(children, board.id, `board:${board.id}`);
+          if (row) this.draggable(row, { kind: "board", id: board.id }, `board:${board.id}`);
+        }
+        if (!boards.length) children.createDiv({ cls: "tm-nav-empty", text: "No boards yet" });
+      } else if (section === "projects") {
         const projects = activeProjects(this.projects());
         // The open project's parents stay unfolded, so it shows.
         const byPath = new Map(projects.map(project => [project.path, project]));
@@ -654,7 +669,7 @@ export class TaskNavigationView extends ItemView {
   }
 
   private listActive(mode: TaskViewMode): boolean {
-    return mode === this.activeMode && !this.activeTag && !this.activeProject && !this.activeSmartList;
+    return mode === this.activeMode && !this.activeTag && !this.activeProject && !this.activeSmartList && !this.activeBoard;
   }
 
   /** A chevron on `row` that folds `section` away; true while it is open. */
@@ -672,13 +687,13 @@ export class TaskNavigationView extends ItemView {
     this.render();
   }
 
-  /** A list's row (Inbox, Today, Upcoming, All Tasks, or Projects in Favorites), which tasks dragged to Inbox and Today drop on. */
+  /** A list's row (Inbox, Today, Upcoming, All Tasks, Boards or Projects in Favorites), which tasks dragged to Inbox and Today drop on. */
   private listRow(parent: HTMLElement, mode: TaskViewMode, key: string): HTMLElement {
-    const projects = mode === "projects";
+    const section = NAV_SECTIONS.find(item => item.open === mode);
     const entry = NAV_GROUPS.flat().find(item => item.mode === mode);
-    const glyph = projects ? { icon: NAV_SECTIONS[0].icon, color: "muted" } : listGlyph(mode, this.settings.style)!;
+    const glyph = section ? { icon: section.icon, color: "muted" } : listGlyph(mode, this.settings.style)!;
     const count = entry?.count ? this.openCount(mode) : undefined;
-    const row = this.item(parent, key, projects ? NAV_SECTIONS[0].label : entry?.label ?? mode, this.listActive(mode),
+    const row = this.item(parent, key, section ? section.label : entry?.label ?? mode, this.listActive(mode),
       event => this.plugin.openTaskView({ mode }, { newLeaf: Keymap.isModEvent(event) }), { ...glyph, count });
     if (mode === "inbox" || mode === "today") this.dropTarget(row, { kind: mode });
     row.addEventListener("contextmenu", event => this.openItemMenu(event, `mode:${mode}`));
@@ -691,6 +706,22 @@ export class TaskNavigationView extends ItemView {
     const row = this.item(parent, key, list.name, this.activeSmartList === list.id,
       event => this.plugin.openTaskView({ mode: "smartLists", smartListId: list.id }, { newLeaf: Keymap.isModEvent(event) }), SMART_LIST_GLYPH);
     row.addEventListener("contextmenu", event => this.openItemMenu(event, `list:${list.id}`));
+    return row;
+  }
+
+  private boardRow(parent: HTMLElement, id: string, key: string): HTMLElement | undefined {
+    const board = (this.settings.boards ?? []).find(item => item.id === id);
+    if (!board) return undefined;
+    const row = this.item(parent, key, board.name, this.activeBoard === board.id,
+      event => this.plugin.openTaskView({ mode: "boards", boardId: board.id }, { newLeaf: Keymap.isModEvent(event) }), BOARD_GLYPH);
+    row.addEventListener("contextmenu", event => {
+      event.preventDefault();
+      const menu = new Menu();
+      this.favoriteMenuItem(menu, `board:${board.id}`);
+      menu.addItem(entry => entry.setSection("action").setTitle("Edit board").setIcon("sliders-horizontal")
+        .onClick(() => this.plugin.openBoardEditor(board)));
+      menu.showAtMouseEvent(event);
+    });
     return row;
   }
 
@@ -776,6 +807,7 @@ export class TaskNavigationView extends ItemView {
     const navKey = `favorite:${key}`;
     if (kind === "mode") return NAV_MODES.has(value as TaskViewMode) && value !== "tags" ? this.listRow(parent, value as TaskViewMode, navKey) : undefined;
     if (kind === "list") return this.smartListRow(parent, value, navKey);
+    if (kind === "board") return this.boardRow(parent, value, navKey);
     if (kind === "tag") {
       const tag = lookup.tag(value);
       return tag && this.tagRow(parent, tag, navKey);
@@ -937,6 +969,13 @@ export class TaskNavigationView extends ItemView {
         return this.beside(element, point, true, after => this.saveOrder(() => {
           const ids = moveKey(this.settings.smartLists.map(list => list.id), dragged.id, target.id, after);
           this.settings.smartLists = inOrder(this.settings.smartLists, ids, list => list.id);
+        }));
+      case "board":
+        if (dragged?.kind !== "board") return drag.home;
+        return this.beside(element, point, true, after => this.saveOrder(() => {
+          const boards = this.settings.boards ?? [];
+          const ids = moveKey(boards.map(board => board.id), dragged.id, target.id, after);
+          this.settings.boards = inOrder(boards, ids, board => board.id);
         }));
       case "tag":
         if (dragged?.kind !== "tag") return drag.home;

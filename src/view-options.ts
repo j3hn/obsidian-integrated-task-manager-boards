@@ -1,5 +1,7 @@
 import { setIcon } from "obsidian";
 import { renderPropertyFilter } from "./filter-editor";
+import { columnChoices, columnNameForSlug, stripBoardColumnTags } from "./boards";
+import { folderDisplayLabel, THIS_FOLDER_TOKEN } from "./folder-scope";
 import { PRIORITY_FILTER_VALUES, propertyLabel, propertyValue, resolveDateToken, TASK_PROPERTIES } from "./task-properties";
 import { OPEN_STATUSES, STATUS_LABELS, TASK_STATUSES } from "./task-status";
 import type { Task, TaskFilter, TaskGrouping, TaskProperty, TaskSort } from "./types";
@@ -27,6 +29,14 @@ export interface ViewOptionsHost {
   convert?: (anchor: HTMLElement) => void;
   /** In a smart list: saves the options it now shows into the list; the panel's footer offers it while they differ from the list's. */
   updateSmartList?: { changed(): boolean; save(): void };
+  /** In a board: saves the options it now shows into the board; offered while they differ from the board's defaults. */
+  updateBoard?: { changed(): boolean; save(): void };
+  /** Vault folder paths for the Folder filter autocomplete (falls back to folders of `tasks()`). */
+  folders?: () => string[];
+  /** Whether a source note exists in context (enables the `This folder` token). */
+  hasSourceNote?: () => boolean;
+  /** Active board id for scoping `column` choices and labels. */
+  boardId?: () => string | undefined;
   /** The properties the view's items have (the Projects view's), when not every task property: only these are offered. */
   properties?: readonly TaskProperty[];
   /** The layouts the view switches between (value, label, icon), offered first; choosing one redraws the view. */
@@ -49,23 +59,23 @@ interface DropdownSpec {
 
 const SORTS: Array<[TaskSort, string]> = [
   ["date", "Action date"], ["scheduledDate", "Scheduled date"], ["deadline", "Deadline"], ["priority", "Priority"], ["title", "Title"],
-  ["status", "Status"], ["duration", "Duration"], ["tags", "Tags"], ["source", "Note"], ["section", "Heading"], ["completed", "Completed date"]
+  ["status", "Status"], ["column", "Column"], ["duration", "Duration"], ["tags", "Tags"], ["folder", "Folder"], ["source", "Note"], ["section", "Heading"], ["completed", "Completed date"]
 ];
 const GROUPS: Array<[TaskGrouping, string]> = [
   ["default", "View default"], ["none", "None"], ["date", "Action date"], ["scheduledDate", "Scheduled date"], ["deadline", "Deadline"], ["priority", "Priority"],
-  ["status", "Status"], ["tags", "Tags"], ["source", "Note"], ["section", "Heading"], ["duration", "Duration"], ["repeat", "Repeat"], ["completed", "Completed date"]
+  ["status", "Status"], ["column", "Column"], ["tags", "Tags"], ["folder", "Folder"], ["source", "Note"], ["section", "Heading"], ["duration", "Duration"], ["repeat", "Repeat"], ["completed", "Completed date"]
 ];
 /** A grouping's name, as View options › Group lists it. */
 export const groupingLabel = (grouping: TaskGrouping): string => GROUPS.find(([value]) => value === grouping)?.[1] ?? grouping;
 const SECTIONS: Array<[string, Array<[TaskProperty, string, string]>]> = [
-  ["Status & priority", [["status", "Status", "circle-dot"], ["priority", "Priority", "flag"]]],
+  ["Status & priority", [["status", "Status", "circle-dot"], ["priority", "Priority", "flag"], ["column", "Column", "columns-3"]]],
   ["Dates", [["date", "Action date", "calendar-range"], ["scheduledDate", "Scheduled", "calendar"], ["scheduledTime", "Scheduled time", "clock"], ["deadline", "Deadline", "calendar-clock"],
     ["deadlineTime", "Deadline time", "alarm-clock"], ["completed", "Completed", "check-check"]]],
   ["Details", [["tags", "Tags", "tag"], ["duration", "Duration", "timer"], ["repeat", "Repeat", "repeat"], ["title", "Title", "text"]]],
-  ["Location", [["source", "Note", "file-text"], ["section", "Heading", "heading"]]]
+  ["Location", [["folder", "Folder", "folder"], ["source", "Note", "file-text"], ["section", "Heading", "heading"]]]
 ];
 // Values filtered by picking from a list (multi-select "is").
-const CHOICE_PROPERTIES = new Set<TaskProperty>(["status", "priority", "tags", "source", "section"]);
+const CHOICE_PROPERTIES = new Set<TaskProperty>(["status", "priority", "column", "tags", "folder", "source", "section"]);
 
 function presets(property: Property): Preset[] {
   const key = property.key;
@@ -118,20 +128,22 @@ function dateText(value: string): string {
   return days === 0 ? "today" : days === 1 ? "tomorrow" : days === -1 ? "yesterday" : days > 0 ? `in ${days} days` : `${-days} days ago`;
 }
 
-function choiceLabel(property: TaskProperty, value: string): string {
+function choiceLabel(property: TaskProperty, value: string, boardId?: string): string {
   if (property === "priority") return propertyLabel(property, value);
+  if (property === "folder") return folderDisplayLabel(value);
+  if (property === "column") return columnNameForSlug(value, undefined, boardId);
   if (property === "source") return value.replace(/\.md$/i, "").split("/").pop() ?? value;
   return value;
 }
 
 /** Short text for a row's select button, such as "P1, P2", "Next 7 days" or "3 conditions". */
-export function filterSummary(property: Property, filter: TaskFilter | undefined): string {
+export function filterSummary(property: Property, filter: TaskFilter | undefined, boardId?: string): string {
   if (!filter) return "Any";
   const preset = presets(property).find(item => item.condition && same(filter, item.condition));
   if (preset) return preset.label;
   if (filter.conditions?.length) return `${filter.conditions.length + 1} conditions`;
-  const values = filter.values.map(value => property.kind === "date" ? dateText(value) : choiceLabel(property.key, value));
-  const list = values.length > 2 ? `${values.length} ${property.key === "status" ? "statuses" : property.key === "source" ? "notes" : property.key === "tags" ? "tags" : "values"}` : values.join(", ");
+  const values = filter.values.map(value => property.kind === "date" ? dateText(value) : choiceLabel(property.key, value, boardId));
+  const list = values.length > 2 ? `${values.length} ${property.key === "status" ? "statuses" : property.key === "source" ? "notes" : property.key === "folder" ? "folders" : property.key === "column" ? "columns" : property.key === "tags" ? "tags" : "values"}` : values.join(", ");
   switch (filter.operator) {
     case "has": return "Has a value";
     case "missing": return "None";
@@ -149,7 +161,7 @@ export class ViewOptionsPanel {
   readonly panel: HTMLElement;
   private readonly body: HTMLElement;
   private readonly clearButton: HTMLButtonElement;
-  /** Update smart list, in a smart list's panel; enabled while the view's options differ from the list's. */
+  /** Update smart list or board, in its panel; enabled while the view's options differ from the saved definition. */
   private updateButton?: HTMLButtonElement;
   private readonly directionButton: HTMLButtonElement;
   /** The Show section's Projects switch, and the section (hidden where the view cannot show projects). */
@@ -246,12 +258,12 @@ export class ViewOptionsPanel {
       button.createSpan({ text: "Convert to smart list" });
       button.addEventListener("click", () => { this.setOpen(false); convert.call(host, this.toggle); });
     }
-    const update = host.updateSmartList;
+    const update = host.updateSmartList ?? host.updateBoard;
     if (update) {
       const footer = this.panel.createDiv({ cls: "tm-options-footer" });
       const button = this.updateButton = footer.createEl("button", { cls: "tm-options-update", attr: { type: "button", "data-tm-focus-key": "option-update" } });
       setIcon(button.createSpan({ cls: "tm-options-icon", attr: { "aria-hidden": "true" } }), "refresh-cw");
-      button.createSpan({ text: "Update smart list" });
+      button.createSpan({ text: host.updateBoard ? "Update board" : "Update smart list" });
       button.addEventListener("click", () => { this.setOpen(false); this.toggle.focus(); update.save(); });
     }
     this.sync();
@@ -291,7 +303,7 @@ export class ViewOptionsPanel {
     this.badge.hidden = !filters.length;
     const state = this.host.state();
     this.clearButton.disabled = !filters.length && state.sort === "date" && !state.descending && state.grouping === "default" && state.showProjects !== false;
-    if (this.updateButton) this.updateButton.disabled = !this.host.updateSmartList?.changed();
+    if (this.updateButton) this.updateButton.disabled = !(this.host.updateSmartList ?? this.host.updateBoard)?.changed();
     this.showSection.hidden = state.showProjects === undefined;
     this.projectsSwitch.toggleClass("is-enabled", state.showProjects === true);
     this.projectsSwitch.setAttribute("aria-checked", String(state.showProjects === true));
@@ -305,11 +317,12 @@ export class ViewOptionsPanel {
     this.summary("sort", SORTS.find(([value]) => value === state.sort)?.[1] ?? "Action date", false);
     // View default names what it groups by here; its option in the list is the one checked.
     this.summary("group", state.grouping === "default" ? state.defaultGroup ?? "View default" : GROUPS.find(([value]) => value === state.grouping)?.[1] ?? "View default", false);
+    const boardId = this.host.boardId?.();
     for (const property of TASK_PROPERTIES) {
       const filter = filters.find(item => item.property === property.key);
       // Without a status filter, a view hiding completed tasks shows the open statuses, not any; one showing them all, all.
-      const summary = filter || property.key !== "status" ? filterSummary(property, filter)
-        : state.openOnly ? OPEN_STATUSES.map(status => STATUS_LABELS[status]).join(", ") : state.allStatuses ? "All statuses" : filterSummary(property, filter);
+      const summary = filter || property.key !== "status" ? filterSummary(property, filter, boardId)
+        : state.openOnly ? OPEN_STATUSES.map(status => STATUS_LABELS[status]).join(", ") : state.allStatuses ? "All statuses" : filterSummary(property, filter, boardId);
       this.summary(property.key, summary, !filter);
     }
     this.dropdown?.render();
@@ -382,15 +395,26 @@ export class ViewOptionsPanel {
       this.sync();
     };
     const choices = (): string[] => {
+      const boardId = this.host.boardId?.();
       if (property.key === "status") {
         // Older smart lists may hold "Open" or "Completed"; keep them listed so they can be cleared.
         const labels = TASK_STATUSES.map(status => STATUS_LABELS[status]);
         return [...labels, ...(current()?.values ?? []).filter(value => !labels.includes(value))];
       }
       if (property.key === "priority") return PRIORITY_FILTER_VALUES;
-      if (property.key === "tags") return [...new Set(this.host.tasks().flatMap(task => task.tags ?? []))].sort((a, b) => a.localeCompare(b));
+      if (property.key === "column") {
+        const slugs = columnChoices(undefined, boardId).map(choice => choice.slug);
+        return [...slugs, ...(current()?.values ?? []).filter(value => !slugs.includes(value))];
+      }
+      if (property.key === "folder") {
+        const vault = this.host.folders ? this.host.folders()
+          : [...new Set(this.host.tasks().map(task => propertyValue(task, "folder")).filter((v): v is string => typeof v === "string" && Boolean(v)))].sort((a, b) => a.localeCompare(b));
+        const extra = (current()?.values ?? []).filter(value => value && value !== THIS_FOLDER_TOKEN && !vault.includes(value));
+        return [...(this.host.hasSourceNote?.() ? [THIS_FOLDER_TOKEN] : []), ...vault, ...extra];
+      }
+      if (property.key === "tags") return [...new Set(this.host.tasks().flatMap(task => stripBoardColumnTags(task.tags)))].sort((a, b) => a.localeCompare(b));
       return [...new Set(this.host.tasks().map(task => propertyValue(task, property.key)).filter(value => value !== undefined && value !== "").map(String))]
-        .sort((a, b) => choiceLabel(property.key, a).localeCompare(choiceLabel(property.key, b)));
+        .sort((a, b) => choiceLabel(property.key, a, boardId).localeCompare(choiceLabel(property.key, b, boardId)));
     };
     const more = (): Option => ({ value: "\u0000more", label: this.editors.has(property.key) ? "Hide conditions" : "More conditions…", selected: false, action: true });
     this.selectButton(row, property.key, `${label} filter`, () => {
@@ -411,13 +435,24 @@ export class ViewOptionsPanel {
           return (state.openOnly ? OPEN_STATUSES : state.allStatuses ? TASK_STATUSES : []).map(status => STATUS_LABELS[status]);
         };
         const selection = (): Set<string> => new Set(current()?.values ?? implicit());
+        const boardId = this.host.boardId?.();
+        let searchQuery = "";
         return {
           label, multi: true,
+          ...(property.key === "folder" ? {
+            input: {
+              placeholder: "Filter folders…",
+              value: () => searchQuery,
+              change: (value: string) => { searchQuery = value; this.dropdown?.render(); }
+            }
+          } : {}),
           options: () => {
             const selected = selection();
             const byDefault = implicit().length > 0;
+            const q = searchQuery.trim().toLowerCase();
+            const filteredChoices = choices().filter(value => !q || choiceLabel(property.key, value, boardId).toLowerCase().includes(q) || value.toLowerCase().includes(q));
             return [{ value: "\u0000any", label: byDefault ? "View default" : "Any", selected: !current() },
-              ...choices().map(value => ({ value, label: choiceLabel(property.key, value), selected: selected.has(value) })), more()];
+              ...filteredChoices.map(value => ({ value, label: choiceLabel(property.key, value, boardId), selected: selected.has(value) })), more()];
           },
           choose: value => {
             if (value === "\u0000more") { this.showEditor(property, row); this.closeDropdown(true); return; }
@@ -484,15 +519,16 @@ export class ViewOptionsPanel {
       this.summaries.get(property.key)?.focus();
     });
     editor.createDiv({ cls: "tm-filter-hint", text: "Within a property, AND is evaluated before OR." });
+    const boardId = this.host.boardId?.();
     renderPropertyFilter(editor.createDiv({ cls: "tm-options-conditions-body" }), property, shown, () => this.host.tasks(), next => {
       const others = this.host.state().filters.filter(item => item.property !== property.key);
       this.host.update({ filters: next ? [...others, next] : others });
       // Keep the editor as it is while typing; only the summaries change.
       const { filters } = this.host.state();
-      this.summary(property.key, filterSummary(property, filters.find(item => item.property === property.key)), !next);
+      this.summary(property.key, filterSummary(property, filters.find(item => item.property === property.key), boardId), !next);
       this.badge.setText(filters.length ? String(filters.length) : "");
       this.badge.hidden = !filters.length;
-    });
+    }, { folders: this.host.folders, hasSourceNote: this.host.hasSourceNote, boardId: this.host.boardId });
   }
 
   private openDropdown(button: HTMLElement, spec: DropdownSpec): void {

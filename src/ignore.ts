@@ -1,3 +1,4 @@
+import { isBoardColumnTag } from "./boards";
 import type { Task } from "./types";
 
 /** Folders, notes and tags whose tasks the plugin leaves out of every view. */
@@ -28,6 +29,7 @@ export function isIgnoredPath(path: string, ignored: readonly string[]): boolean
 }
 
 export function isIgnoredTag(tag: string, ignored: readonly string[]): boolean {
+  if (isBoardColumnTag(tag)) return false;
   const name = normalizeIgnoredTag(tag);
   return ignored.some(raw => {
     const entry = normalizeIgnoredTag(raw);

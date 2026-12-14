@@ -172,7 +172,7 @@ it("reorders favourites, smart lists, a parent's subprojects and tags by draggin
   grab(row("list:errands")!).to(row("list:calls")!, 4).drop();
   await vi.waitFor(() => expect(settings.smartLists.map(list => list.id)).toEqual(["errands", "calls"]));
 
-  const projects = () => Array.from(sectionLabels(1)).map(label => label.textContent);
+  const projects = () => Array.from(sectionLabels(2)).map(label => label.textContent);
   expect(projects()).toEqual(["Home", "Work", "Ads", "Site"]);
   grab(row("project:Site.md")!).to(row("project:Ads.md")!, 4).drop();
   await vi.waitFor(() => expect(projects()).toEqual(["Home", "Work", "Site", "Ads"]));
@@ -184,7 +184,7 @@ it("reorders favourites, smart lists, a parent's subprojects and tags by draggin
   expect(settings.navOrder.projects).toEqual(["Work.md", "Site.md", "Ads.md", "Home.md"]);
   expect(plugin.updateProject).not.toHaveBeenCalled();
 
-  const tags = () => Array.from(sectionLabels(2)).map(label => label.textContent);
+  const tags = () => Array.from(sectionLabels(3)).map(label => label.textContent);
   grab(row("tag:errand")!).to(row("tag:home")!, 16).drop();
   await vi.waitFor(() => expect(tags()).toEqual(["home", "errand"]));
   expect(settings.navOrder.tags).toEqual(["home", "errand"]);
@@ -218,7 +218,7 @@ it("lifts the row and lets the rows around it make room, and Escape puts it back
 
 it("nests a project under the one above when dragged right, and takes it out when dragged left, as tasks do", async () => {
   const { row, sectionLabels, settings, plugin } = setup();
-  const tree = () => Array.from(sectionLabels(1)).map(label => `${"-".repeat(Number(label.closest<HTMLElement>(".tm-nav-item")!.style.getPropertyValue("--tm-nav-depth")))}${label.textContent}`);
+  const tree = () => Array.from(sectionLabels(2)).map(label => `${"-".repeat(Number(label.closest<HTMLElement>(".tm-nav-item")!.style.getPropertyValue("--tm-nav-depth")))}${label.textContent}`);
   expect(tree()).toEqual(["Home", "Work", "-Ads", "-Site"]);
   // Right, where it is: under the project above it; the gap slides in a level.
   let drag = grab(row("project:Site.md")!).to(gap()!, 10, 30);
@@ -303,7 +303,7 @@ it("folds the tags from the Tags heading, which no longer opens a list of tags",
   const label = heading.querySelector<HTMLElement>(".tm-nav-label")!;
   expect(label.textContent).toBe("Tags");
   expect(label.getAttribute("aria-expanded")).toBe("true");
-  expect(sectionLabels(2)).toHaveLength(2);
+  expect(sectionLabels(3)).toHaveLength(2);
   label.click();
   expect(plugin.openTaskView).not.toHaveBeenCalled();
   expect(row("tags")!.querySelector(".tm-nav-label")!.getAttribute("aria-expanded")).toBe("false");
