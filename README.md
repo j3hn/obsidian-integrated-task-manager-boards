@@ -88,7 +88,7 @@ The task sidebar lists these views with your smart lists, projects, tags and you
 
 ### Filter, sort and group
 
-Click the filter button in a view's tab header, beside Obsidian's own buttons, to open **View options**. Pick several statuses, priorities, tags or notes at once, or a date range such as **Overdue**, **Today** or **Next 7 days**. Date ranges stay relative, so "Next 7 days" always means the coming week. **More conditions…** adds anything else: "is not", a range between two dates, or conditions joined with AND and OR.
+Click the filter button in a view's tab header, beside Obsidian's own buttons, to open **View options**. Pick several statuses, priorities, tags or notes at once, or a date range such as **Overdue**, **Today**, **Next 7 days** or (for completion) **Past 30 days**. Date ranges stay relative, so "Past 30 days" always means the last thirty days. **More conditions…** adds anything else: "is not", a range between two dates, conditions joined with AND and OR, and relative date tokens such as `today`, `today-30` or `today+7` in date condition values. A Completed date filter opts the view into showing completed tasks; for example, **Completed date** `Doesn't have a value` **OR** `After` `today-30` shows open tasks and tasks completed in the last 30 days while hiding older completions.
 
 Each view remembers its own options and layout. To keep a setup, choose **Convert to smart list** at the bottom of View options and give it a name. Smart lists appear in the task sidebar under **All Tasks** and update as your tasks change. To change a smart list later, adjust its View options and choose **Update smart list** at the bottom.
 
@@ -383,11 +383,22 @@ Run **Import tasks from the Tasks plugin**, or choose **Import…** in settings,
 
 Dataview-style fields such as `[due:: 2026-10-01]` are converted too, and your Tasks global filter is removed. You see how many tasks will change, with examples, before anything is written, and the whole import is one change you can undo. Anything it can't convert, such as start dates and dependencies, is listed in the preview and left as it is. Tasks query blocks are not touched.
 
-## Manual installation
+## Installation (fork via BRAT)
 
 > **Note:** This fork uses plugin ID `integrated-task-manager-boards`. Do not enable both upstream `integrated-task-manager` and this fork at the same time — see [FORK.md](FORK.md) for migration instructions.
 
-1. Download `main.js`, `manifest.json` and `styles.css` from a release (or install via BRAT).
+**Install or update with BRAT:**
+
+1. Install and enable **Obsidian42 - BRAT** from Community plugins.
+2. Run **BRAT: Plugins: Add a beta plugin for testing** and enter `j3hn/obsidian-integrated-task-manager-boards`.
+3. Enable **Integrated Task Manager (Boards)** under **Settings → Community plugins** (if it is not enabled automatically).
+4. To update later, run **BRAT: Plugins: Check for updates to all beta plugins and UPDATE**, or turn on **Auto-update plugins at startup** in BRAT settings.
+
+BRAT installs the files into `.obsidian/plugins/integrated-task-manager-boards/`. If you previously installed this fork manually into that folder, keep your `data.json` — BRAT updates the plugin files without replacing your settings (back up `data.json` first if you want to be safe).
+
+**Manual installation:**
+
+1. Download `main.js`, `manifest.json` and `styles.css` from the latest release.
 2. Put them in your vault's `.obsidian/plugins/integrated-task-manager-boards/` folder.
 3. Reload Obsidian and enable **Integrated Task Manager (Boards)** under **Settings → Community plugins**.
 

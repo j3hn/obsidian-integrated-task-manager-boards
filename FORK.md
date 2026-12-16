@@ -94,6 +94,16 @@ Card-to-column assignment is stored on the task's own Markdown checklist line as
 
 ---
 
+## 0.26.1 follow-up: completed-date filters
+
+- `src/query.ts` — `taskMatchesQuery`: a `completed` property filter now opts the query into completed tasks (like a `status` filter already did), so boards and other views don't hide them before matching.
+- `src/task-view.ts` — `showsCompleted` includes views with a `completed` filter; view options and completed-section visibility follow.
+- `src/task-query.ts` — `parseTaskQuery`: any `completed` filter sets `showCompleted`, including compound conditions whose first clause is `missing`.
+- `src/filter-editor.ts` — date condition inputs are text fields accepting `today±N` as well as ISO dates, with a hint.
+- `src/view-options.ts` — removed the relative-date snapshot when opening More conditions…; added **Past 30 days** completed preset.
+- Tests: `tests/task-properties.test.ts`, `tests/filter-editor.test.ts`, `tests/view-options.test.ts`.
+- Release: `.github/workflows/release.yml` publishes `main.js`, `manifest.json`, `styles.css` and `versions.json` on tags; repo is installable via BRAT as `j3hn/obsidian-integrated-task-manager-boards`.
+
 ## Review checklist (files & functions touched)
 
 ### New files

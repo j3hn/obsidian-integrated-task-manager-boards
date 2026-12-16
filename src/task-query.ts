@@ -268,6 +268,6 @@ export function parseTaskQuery(source: string, context: TaskQueryContext): Parse
     }
   }
   // A status or completed-date filter asks for completed tasks; otherwise they're hidden unless requested.
-  result.query.showCompleted = explicitCompleted ?? filters.some(filter => filter.property === "completed" && filter.operator !== "missing");
+  result.query.showCompleted = explicitCompleted ?? filters.some(filter => filter.property === "completed");
   return result;
 }

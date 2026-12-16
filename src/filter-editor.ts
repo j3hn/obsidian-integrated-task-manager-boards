@@ -109,15 +109,19 @@ export function renderPropertyFilter(container: HTMLElement, property: typeof TA
             });
           }
         } else {
+          // Date filters are text inputs so they can hold relative tokens such as today-30 as well as a date.
+          const inputType = property.kind === "number" ? "number" : property.kind === "date" ? "text" : property.kind;
           for (let i = 0; i < (clause.operator === "between" ? 2 : 1); i++) {
-            const input = inputs.createEl("input", { type: property.kind === "number" ? "number" : property.kind, attr: {
+            const input = inputs.createEl("input", { type: inputType, attr: {
               "aria-label": `${property.label} ${i ? "upper bound" : "value"}${index ? ` ${index + 1}` : ""}`,
-              ...(property.kind === "number" ? { min: "0", step: "1", placeholder: "Minutes" } : {})
+              ...(property.kind === "number" ? { min: "0", step: "1", placeholder: "Minutes" }
+                : property.kind === "date" ? { placeholder: "YYYY-MM-DD or today-30" } : {})
             } });
             input.value = clause.values[i] ?? "";
             input.addEventListener("input", () => { if (!input.validity.valid) return; clause.values[i] = input.value; changed(); });
           }
           if (property.kind === "number") inputs.createSpan({ text: "Duration in minutes", cls: "tm-filter-hint" });
+          else if (property.kind === "date") inputs.createSpan({ text: "Date or today, today-30, today+7", cls: "tm-filter-hint" });
         }
       };
       operator.addEventListener("change", () => { clause.operator = operator.value as Clause["operator"]; clause.values = []; renderValues(); changed(); });

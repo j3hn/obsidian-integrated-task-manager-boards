@@ -212,10 +212,11 @@ export class TaskMainView extends ItemView {
   get isProjectsView(): boolean { return this.state.mode === "projects" && !this.pagePath; }
 
   /**
-   * Whether the view lists done and cancelled tasks without a status filter: the Projects view does, and a list or
-   * board grouped by status, which has a group for each.
+   * Whether the view lists done and cancelled tasks without a status filter: the Projects view does, a list or
+   * board grouped by status (which has a group for each), and any view with a completed-date filter (which asks
+   * for completed tasks matching it, alongside open tasks when its conditions allow).
    */
-  private get showsCompleted(): boolean { return this.showCompleted || this.isProjectsView || (this.grouping === "status" && this.layout !== "calendar"); }
+  private get showsCompleted(): boolean { return this.showCompleted || this.isProjectsView || (this.grouping === "status" && this.layout !== "calendar") || this.propertyFilters.some(filter => filter.property === "completed"); }
 
   /** Whether done or cancelled tasks are listed: grouped by status, or with View options › Status ticking either. */
   private get showsClosed(): boolean {

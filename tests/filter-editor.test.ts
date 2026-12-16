@@ -43,3 +43,21 @@ it("offers the five statuses, keeping an older smart list's Open so it can be cl
   const choices = root.all().filter(el => el.tag === "span").map(el => el.text);
   expect(choices).toEqual(["To do", "In progress", "Waiting", "Done", "Cancelled", "Open"]);
 });
+
+it("accepts relative date tokens in date conditions and keeps their stored value", () => {
+  const root = new Element(); const change = vi.fn();
+  renderPropertyFilter(root as never, { key: "completed", kind: "date", label: "Completed date" }, undefined, [], change);
+  const find = (label: string) => root.all().find(el => el.attrs["aria-label"] === label)!;
+  const set = (label: string, value: string, event = "change") => { const el = find(label); el.value = value; el.dispatchEvent(new Event(event)); };
+  set("Completed date condition", "missing");
+  expect(change).toHaveBeenLastCalledWith({ property: "completed", operator: "missing", values: [] });
+  set("Add Completed date condition", "or");
+  set("Completed date condition 2", "after");
+  const input = find("Completed date value 2");
+  expect(input.attrs.placeholder).toContain("today-30");
+  set("Completed date value 2", "today-30", "input");
+  expect(change).toHaveBeenLastCalledWith({
+    property: "completed", operator: "missing", values: [],
+    conditions: [{ join: "or", operator: "after", values: ["today-30"] }]
+  });
+});

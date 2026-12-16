@@ -2,7 +2,7 @@ import { setIcon } from "obsidian";
 import { renderPropertyFilter } from "./filter-editor";
 import { columnChoices, columnNameForSlug, stripBoardColumnTags } from "./boards";
 import { folderDisplayLabel, THIS_FOLDER_TOKEN } from "./folder-scope";
-import { PRIORITY_FILTER_VALUES, propertyLabel, propertyValue, resolveDateToken, TASK_PROPERTIES } from "./task-properties";
+import { PRIORITY_FILTER_VALUES, propertyLabel, propertyValue, TASK_PROPERTIES } from "./task-properties";
 import { OPEN_STATUSES, STATUS_LABELS, TASK_STATUSES } from "./task-status";
 import type { Task, TaskFilter, TaskGrouping, TaskProperty, TaskSort } from "./types";
 
@@ -83,7 +83,7 @@ function presets(property: Property): Preset[] {
     { label: "Any" },
     { label: key === "completed" ? "Before today" : "Overdue", condition: { operator: "before", values: ["today"] } },
     { label: "Today", condition: { operator: "is", values: ["today"] } },
-    ...(key === "completed" ? [{ label: "Yesterday", condition: { operator: "is" as const, values: ["today-1"] } }, { label: "Past 7 days", condition: { operator: "between" as const, values: ["today-7", "today"] } }]
+    ...(key === "completed" ? [{ label: "Yesterday", condition: { operator: "is" as const, values: ["today-1"] } }, { label: "Past 7 days", condition: { operator: "between" as const, values: ["today-7", "today"] } }, { label: "Past 30 days", condition: { operator: "between" as const, values: ["today-30", "today"] } }]
       : [{ label: "Tomorrow", condition: { operator: "is" as const, values: ["today+1"] } }, { label: "Next 7 days", condition: { operator: "between" as const, values: ["today", "today+7"] } }]),
     { label: "Has a date", condition: { operator: "has", values: [] } },
     { label: "No date", condition: { operator: "missing", values: [] } },
@@ -506,9 +506,6 @@ export class ViewOptionsPanel {
     }
     editor.empty();
     const filter = this.host.state().filters.find(item => item.property === property.key);
-    // Date inputs can't show relative values such as "today+7"; edit them as the dates they mean today.
-    const shown = filter && property.kind === "date" ? { ...filter, values: filter.values.map(value => resolveDateToken(value)),
-      conditions: filter.conditions?.map(condition => ({ ...condition, values: condition.values.map(value => resolveDateToken(value)) })) } : filter;
     const header = editor.createDiv({ cls: "tm-options-conditions-header" });
     header.createSpan({ text: `${property.label} conditions` });
     const close = header.createEl("button", { cls: "clickable-icon", attr: { type: "button", "aria-label": `Hide ${property.label} conditions` } });
@@ -520,7 +517,7 @@ export class ViewOptionsPanel {
     });
     editor.createDiv({ cls: "tm-filter-hint", text: "Within a property, AND is evaluated before OR." });
     const boardId = this.host.boardId?.();
-    renderPropertyFilter(editor.createDiv({ cls: "tm-options-conditions-body" }), property, shown, () => this.host.tasks(), next => {
+    renderPropertyFilter(editor.createDiv({ cls: "tm-options-conditions-body" }), property, filter, () => this.host.tasks(), next => {
       const others = this.host.state().filters.filter(item => item.property !== property.key);
       this.host.update({ filters: next ? [...others, next] : others });
       // Keep the editor as it is while typing; only the summaries change.

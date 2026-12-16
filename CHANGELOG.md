@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.26.1
+
+### Added
+- **Completed-date filters now show completed tasks:** a view (including a board) with a Completed date filter no longer hides completed tasks before applying it. Filters such as `Completed date: does not have a value OR after today-30` keep open tasks and tasks completed in the last 30 days while hiding older completions.
+- **Past 30 days preset** for the Completed filter.
+- **Relative date tokens in More conditions…** for date filters: type `today`, `today-30`, `today+7` and so on in date condition values. The stored token is kept when the editor is reopened, so rolling windows keep rolling.
+- **BRAT release workflow:** tagged releases publish `main.js`, `manifest.json` and `styles.css` for BRAT/BRAT-compatible updates.
+
 ## 0.26.0 (Fork based on upstream 0.25.1 / `8cdea38`)
 
 ### Added

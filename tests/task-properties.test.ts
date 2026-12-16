@@ -101,4 +101,23 @@ describe("relative date filter values", () => {
     expect(matchesFilter(task, { property: "deadline", operator: "between", values: ["today", "today+7"] })).toBe(true);
     vi.useRealTimers();
   });
+
+  it("shows open tasks and completed tasks within 30 days when a completed-date filter asks, hiding older completions", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 11, 17, 12));
+    const basis = { ...task } as Task;
+    const open: Task = { ...basis, id: "open", status: "todo", completed: false, completedDate: undefined };
+    const recent: Task = { ...basis, id: "recent", status: "done", completed: true, completedDate: "2026-12-01" };
+    const old: Task = { ...basis, id: "old", status: "done", completed: true, completedDate: "2026-10-01" };
+    const completedFilter: TaskFilter = {
+      property: "completed", operator: "missing", values: [],
+      conditions: [{ join: "or", operator: "after", values: ["today-30"] }]
+    };
+    const query = { mode: "all" as const, showCompleted: false, filters: [completedFilter] };
+    expect(taskMatchesQuery(open, query, "Inbox.md")).toBe(true);
+    expect(taskMatchesQuery(recent, query, "Inbox.md")).toBe(true);
+    expect(taskMatchesQuery(old, query, "Inbox.md")).toBe(false);
+    expect(taskMatchesQuery(old, { mode: "all", showCompleted: false }, "Inbox.md")).toBe(false);
+    vi.useRealTimers();
+  });
 });

@@ -144,6 +144,20 @@ describe("view options panel", () => {
     expect(state.filters[1]).toEqual({ property: "duration", operator: "before", values: ["30"] });
   });
 
+  it("offers a Past 30 days completed filter and keeps relative dates editable", () => {
+    const { select, option, state, panel } = setup();
+    select("completed").click();
+    expect(Array.from(panel.panel.querySelectorAll(".tm-options-dropdown [role=option]")).map(item => item.textContent)).toContain("Past 30 days");
+    option("Past 30 days").click();
+    expect(state.filters).toEqual([{ property: "completed", operator: "between", values: ["today-30", "today"] }]);
+    expect(select("completed").textContent).toBe("Past 30 days");
+    select("completed").click();
+    option("More conditions…").click();
+    const inputs = Array.from(panel.panel.querySelectorAll<HTMLInputElement>(".tm-options-conditions input"));
+    expect(inputs.map(input => input.type)).toEqual(["text", "text"]);
+    expect(inputs.map(input => input.value)).toEqual(["today-30", "today"]);
+  });
+
   it("filters titles by text and opens the detailed editor for other conditions", () => {
     const { select, option, state, panel } = setup({ filters: [{ property: "priority", operator: "isNot", values: ["1"] }] });
     select("title").click();

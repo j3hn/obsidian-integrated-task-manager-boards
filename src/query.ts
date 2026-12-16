@@ -8,7 +8,8 @@ export function taskMatchesQuery(task: Task, query: TaskQuery, inboxPath: string
   if (query.tag !== undefined && !task.tags?.includes(query.tag)) return false;
   const context = query.sourcePath || query.boardId ? { sourcePath: query.sourcePath, boardId: query.boardId } : undefined;
   if (query.filters?.some(filter => !matchesFilter(task, filter, context))) return false;
-  if (!query.showCompleted && !query.filters?.some(filter => filter.property === "status") && task.completed) return false;
+  // A status or completed-date filter asks for what it names (including completed tasks); otherwise completed tasks are hidden.
+  if (!query.showCompleted && !query.filters?.some(filter => filter.property === "status" || filter.property === "completed") && task.completed) return false;
   if (query.projectPath && task.path !== query.projectPath) return false;
   if (query.search && !`${task.title}\n${task.description ?? ""}\n${(task.tags ?? []).join("\n")}`.toLocaleLowerCase().includes(query.search.toLocaleLowerCase())) return false;
 
