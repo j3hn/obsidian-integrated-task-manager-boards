@@ -1,0 +1,9 @@
+{
+  "id": "integrated-task-manager-boards",
+  "name": "Integrated Task Manager (Boards)",
+  "version": "0.26.1",
+  "minAppVersion": "1.7.2",
+  "description": "Markdown-native task manager with folder-scoped views and tag-backed user-defined boards. Fork of kuberrr0's Integrated Task Manager (0.25.1).",
+  "author": "j3hn (fork of kuberrr0's Integrated Task Manager)",
+  "isDesktopOnly": false
+}

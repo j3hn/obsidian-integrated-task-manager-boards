@@ -1,0 +1,60 @@
+import { describe, expect, it, vi } from "vitest";
+import { TFile, type App } from "obsidian";
+vi.mock("obsidian", async original => ({ ...await original<typeof import("./obsidian-mock")>(), Modal: class {}, Notice: class {}, setIcon: vi.fn() }));
+import { scanTasks } from "../src/parser";
+import { matchesFilter, propertyValue } from "../src/task-properties";
+import { groupTasks, sortTasks, taskMatchesQuery } from "../src/query";
+import { parseTaskQuery } from "../src/task-query";
+import { taskTagSummaries } from "../src/task-tags";
+import { TaskIndex } from "../src/task-index";
+import { DEFAULT_SETTINGS, type TaskFilter } from "../src/types";
+
+const tasks = scanTasks("A.md", "- [ ] Todo #[[t]]\n- [/] Doing #[[t]]\n- [?] Waiting\n- [x] Done #[[t]]\n- [-] Cancelled #[[t]]");
+const titles = (filter: TaskFilter) => tasks.filter(task => matchesFilter(task, filter)).map(task => task.title);
+const status = (operator: TaskFilter["operator"], ...values: string[]): TaskFilter => ({ property: "status", operator, values });
+
+describe("status as a property", () => {
+  it("labels, sorts and groups statuses in table order", () => {
+    expect(tasks.map(task => propertyValue(task, "status"))).toEqual(["To do", "In progress", "Waiting", "Done", "Cancelled"]);
+    expect(sortTasks([...tasks].reverse(), "status").map(task => task.title)).toEqual(["Todo", "Doing", "Waiting", "Done", "Cancelled"]);
+    expect([...groupTasks(tasks, "status").keys()]).toEqual(["To do", "In progress", "Waiting", "Done", "Cancelled"]);
+  });
+
+  it("filters by status, reading older smart lists' Open and Completed", () => {
+    expect(titles(status("is", "In progress", "Waiting"))).toEqual(["Doing", "Waiting"]);
+    expect(titles(status("is", "Open"))).toEqual(["Todo", "Doing", "Waiting"]);
+    expect(titles(status("is", "Completed"))).toEqual(["Done"]);
+    expect(titles(status("is", "Done"))).toEqual(["Done"]);
+    expect(titles(status("isNot", "Open", "Cancelled"))).toEqual(["Done"]);
+    expect(titles(status("has"))).toHaveLength(5);
+  });
+
+  it("hides cancelled tasks with completed ones, unless a status filter asks for them", () => {
+    const query = { mode: "all" as const, showCompleted: false };
+    expect(tasks.filter(task => taskMatchesQuery(task, query, "Inbox.md")).map(task => task.title)).toEqual(["Todo", "Doing", "Waiting"]);
+    expect(tasks.filter(task => taskMatchesQuery(task, { ...query, filters: [status("is", "Cancelled")] }, "Inbox.md")).map(task => task.title)).toEqual(["Cancelled"]);
+  });
+
+  it("reads status words in task queries", () => {
+    const context = { sourcePath: "A.md", dateFormat: "YYYY-MM-DD", smartLists: [], resolveNote: () => undefined };
+    const values = (value: string) => parseTaskQuery(`status: ${value}`, context).query.filters![0]?.values;
+    expect(["open", "to do", "todo", "in progress", "doing", "waiting", "done", "completed", "cancelled", "closed"].map(values)).toEqual([
+      ["Open"], ["To do"], ["To do"], ["In progress"], ["In progress"], ["Waiting"], ["Done"], ["Done"], ["Cancelled"], ["Done", "Cancelled"]]);
+    expect(values("in progress, waiting")).toEqual(["In progress", "Waiting"]);
+    expect(parseTaskQuery("status: started soon", context).errors[0]).toMatch(/Status is open, to do, in progress, waiting, done or cancelled/);
+  });
+});
+
+describe("counting statuses", () => {
+  it("excludes cancelled tasks from tag and project progress", async () => {
+    expect(taskTagSummaries(tasks)).toEqual([{ name: "t", openTasks: 2, completedTasks: 1 }]);
+    const file = Object.assign(new TFile(), { path: "Project.md", extension: "md" });
+    const app = {
+      vault: { getMarkdownFiles: () => [file], getAbstractFileByPath: () => file, cachedRead: async () => "- [/] A\n- [?] B\n- [x] C\n- [-] D\n", on: () => ({}), offref: () => {} },
+      metadataCache: { getFileCache: () => ({ frontmatter: { tags: ["project"] } }), on: () => ({}) }
+    } as unknown as App;
+    const index = new TaskIndex(app, () => DEFAULT_SETTINGS, () => "YYYY-MM-DD");
+    await index.initialize();
+    expect(index.projects()[0]).toMatchObject({ openTasks: 2, completedTasks: 1 });
+  });
+});
